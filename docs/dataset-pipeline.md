@@ -90,6 +90,14 @@ Put only PDFs you intend to contribute in `work/dataset/inbox/`. The command doe
 not inspect other folders, recurse into subfolders, extract archives, or upload.
 Filenames are not used as dataset identities. The original inbox copies remain.
 
+For planning only, hash the direct PDF entries without opening their contents or
+admitting them. The ignored mode-0600 report uses generic hash-derived IDs and
+marks unadmitted training permission and lineage as unknown:
+
+```sh
+pnpm run dataset plan-private-intake
+```
+
 ```sh
 pnpm run dataset ingest --group my-book-family --reviewer owner --approve-local-use --pages-per-pdf 40
 pnpm run dataset start
@@ -194,10 +202,11 @@ accept a page or set either human declaration; see
 The geometry workspace includes a full 8×8 overlay, numbered draggable handles,
 **Set four corners**, **Use image edges**, and **Fit**. Press `1`–`4` to select a
 corner, use the arrow keys to move it one image pixel, and hold Shift for ten
-pixels. Piece characters can be typed directly into a focused square; numeric
-corner fields remain available under the optional adjustment section. These are
-editing conveniences only: every board and all 64 squares still require human
-inspection.
+pixels. The rectified 8×8 source board supports click and touch selection, arrow
+navigation, piece-key entry followed by automatic advance, and Space to advance
+unchanged. The accessible square selects and numeric corner fields remain
+available. These are editing conveniences only: every board and all 64 squares
+still require human inspection.
 
 ### Assisted proposals
 

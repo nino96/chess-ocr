@@ -101,6 +101,16 @@ class DatasetResetTests(unittest.TestCase):
             reset.reset_dataset("START OVER")
         self.assertTrue(p.local_path("pages/source-1.png").exists())
 
+    def test_reset_refuses_live_classifier_diagnostic(self):
+        with p.connect() as db:
+            db.execute("""CREATE TABLE classifier_diagnostics(
+                id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL,
+                result TEXT, created REAL NOT NULL, error TEXT)""")
+            db.execute("INSERT INTO classifier_diagnostics VALUES ('audit','running','{}',NULL,0,NULL)")
+        with self.assertRaisesRegex(p.Invalid, "active classifier diagnostic"):
+            reset.reset_dataset("START OVER")
+        self.assertTrue(p.local_path("pages/source-1.png").exists())
+
     def test_interrupted_payload_move_recovers_before_status(self):
         with self.assertRaisesRegex(RuntimeError, "injected"):
             reset.reset_dataset("START OVER", _interrupt_at="payload-moved")

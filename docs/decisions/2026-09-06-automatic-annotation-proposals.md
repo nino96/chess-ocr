@@ -1,6 +1,6 @@
 # Automatic annotation proposals after feasibility
 
-Status: active
+Status: superseded by [scratch-first classifier prelaunch](2026-09-11-scratch-first-classifier-prelaunch.md)
 
 Owner direction, 2026-09-06; implementation decision recorded 2026-09-07; owned
 by issue #2. Automatic board proposals and piece-label prefilling are delivered

@@ -107,7 +107,10 @@ def duplicate_image(sample_id):
 def draft_state(value):
     basic = {"boards", "kind", "reviewer", "human", "complete", "elapsed_seconds"}
     extension = {"proposal_base", "proposal_run", "touched"}
-    p.require(isinstance(value, dict) and frozenset(value) in {frozenset(basic), frozenset(basic | extension)}, "invalid draft")
+    timing_key = {"timing"}
+    p.require(isinstance(value, dict) and frozenset(value) in {
+        frozenset(basic), frozenset(basic | extension),
+        frozenset(basic | extension | timing_key)}, "invalid draft")
     p.require(value["kind"] in {"boards", "negative", "partial", "unsupported"}, "invalid page kind")
     p.require(isinstance(value["reviewer"], str) and len(value["reviewer"]) <= 80, "invalid reviewer")
     p.require(type(value["human"]) is bool and type(value["complete"]) is bool, "invalid declarations")
@@ -137,6 +140,34 @@ def draft_state(value):
         for records in touched.values():
             p.require(isinstance(records,list) and len(records) <= 4096
                       and all(isinstance(x,str) and 0 < len(x) <= 40 for x in records), "invalid draft touch record")
+    if "timing" in value:
+        timing_state(value["timing"], value["elapsed_seconds"])
+    return value
+
+
+def timing_state(value, elapsed_seconds):
+    expected = {"schema", "total_active_seconds", "geometry_active_seconds",
+                "entry_active_seconds", "verification_active_seconds", "mode",
+                "applied_reread"}
+    p.require(isinstance(value, dict) and set(value) == expected
+              and value["schema"] == "chess-ocr-review-timing/2"
+              and value["mode"] in {"scratch", "assisted"}, "invalid review timing")
+    for key in ("total_active_seconds", "geometry_active_seconds",
+                "entry_active_seconds", "verification_active_seconds"):
+        p.require(type(value[key]) in (int, float) and 0 <= value[key] <= 14400,
+                  "invalid review timing")
+    p.require(abs(value["total_active_seconds"] - elapsed_seconds) <= 0.01,
+              "review timing total mismatch")
+    applied = value["applied_reread"]
+    if applied is not None:
+        p.require(isinstance(applied, dict) and set(applied) == {"request_id", "provider_id"}
+                  and isinstance(applied["request_id"], str)
+                  and len(applied["request_id"]) == 64
+                  and all(char in "0123456789abcdef" for char in applied["request_id"])
+                  and isinstance(applied["provider_id"], str), "invalid applied re-read identity")
+        p.token(applied["provider_id"])
+    p.require(value["mode"] == "assisted" or applied is None,
+              "scratch timing cannot name a re-read")
     return value
 
 
@@ -365,6 +396,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = save_draft(data)
             elif self.path == "/api/review":
                 version = data.pop("draft_version", None)
+                local_metrics = data.pop("review_metrics", None)
+                if local_metrics is not None:
+                    local_metrics = timing_state(local_metrics, data.get("elapsed_seconds"))
                 def check_current(db):
                     sample_row(db, data["sample_id"])
                     draft = db.execute("SELECT version FROM web_drafts WHERE sample=?", (data["sample_id"],)).fetchone()
@@ -374,7 +408,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     proposals.record_review_metrics(
                         data["sample_id"], data["reviewer"].strip(),
-                        {"boards": data["boards"]}, data["elapsed_seconds"])
+                        {"boards": data["boards"]}, data["elapsed_seconds"],
+                        local_metrics)
                     result["assistance_metrics"] = "recorded"
                 except p.Invalid:
                     # Truth was already committed. A metrics problem must not turn

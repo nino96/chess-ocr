@@ -246,6 +246,7 @@ def _clear_active(marker):
         names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         with db:
             for name in ("review_metrics", "review_deferrals", "board_rereads",
+                         "classifier_diagnostics",
                          "development_reference_comparisons",
                          "proposal_results", "proposal_attempts", "proposal_runs", "web_drafts",
                          "board_signatures", "duplicates", "reviews", "samples", "exclusions",
@@ -330,6 +331,11 @@ def reset_dataset(confirmation, *, _interrupt_at=None):
                     "SELECT 1 FROM development_reference_comparisons WHERE state='running'").fetchone()
                 p.require(active_comparison is None,
                           "stop the active development reference comparison before resetting")
+            if "classifier_diagnostics" in names:
+                active_diagnostic = db.execute(
+                    "SELECT 1 FROM classifier_diagnostics WHERE state='running'").fetchone()
+                p.require(active_diagnostic is None,
+                          "wait for the active classifier diagnostic before resetting")
             budget = p.meta(db, "budget")
             p.require(p.size_on_disk() + active.stat().st_size <= budget["storage_bytes"],
                       "reset archive backup exceeds storage ceiling")

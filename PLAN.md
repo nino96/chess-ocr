@@ -21,6 +21,12 @@ by a proposed architecture. Maintain the assigned issue's explicit budget.
    backend and deployment guide; full offline success is not a dependency when
    measured limits justify the fallback. Cloud spending/exposure requires approval.
 
+The active prelaunch sequence improves the classifier in isolation first. It uses
+accepted reviewer geometry for exact crops and leaves localization and detector
+code and evaluation unchanged. Detector work resumes only after the classifier
+data and launch gates produce a separately reviewed reason to do so; this ordering
+does not redefine issue #3's eventual end-to-end delivery criterion.
+
 The reader application remains elsewhere. This repo owns recognition, data,
 training/evaluation, export and a small demo. Use one backend-neutral response:
 original-image board geometry, 64 image-relative pieces/probabilities, orientation

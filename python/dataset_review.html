@@ -211,6 +211,16 @@
         border: 1px solid #aaa;
         max-width: 100%;
       }
+      #rectified-board {
+        width: min(100%, 320px);
+        aspect-ratio: 1;
+        touch-action: manipulation;
+        cursor: pointer;
+      }
+      #rectified-board:focus {
+        outline: 3px solid #183c66;
+        outline-offset: 2px;
+      }
       .chessboard {
         display: grid;
         grid-template-columns: repeat(8, 1fr);
@@ -348,17 +358,30 @@
         </section>
         <section class="card">
           <h2>Pieces and reviewer record</h2>
+          <fieldset id="draft-start" hidden>
+            <legend>Choose how to begin</legend>
+            <p class="muted">
+              Scratch entry is the default. A proposal remains optional and is
+              never copied into the draft without this explicit choice.
+            </p>
+            <button type="button" id="start-empty">Start empty</button>
+            <button type="button" id="start-proposal" disabled>
+              Apply proposal
+            </button>
+          </fieldset>
           <p id="no-board" class="muted">
             Add or select a board to edit its 64 image-relative square labels.
           </p>
           <div id="board-editor" hidden>
             <div class="previews">
               <div>
-                <strong>Source bounding crop with grid</strong><br /><canvas
-                  id="crop"
+                <strong>Rectified source board</strong><br /><canvas
+                  id="rectified-board"
                   width="320"
                   height="320"
-                  aria-label="Selected board source crop"
+                  role="grid"
+                  tabindex="0"
+                  aria-label="Rectified source board. Active square a8. Click a square, use arrow keys to navigate, type a piece letter to enter and advance, or press Space to advance unchanged."
                 ></canvas>
               </div>
               <div>
@@ -375,9 +398,10 @@
               </div>
             </div>
             <p class="muted">
-              The source crop preserves page aspect and perspective; red lines
-              show the proposed grid. Focus a square control to inspect an exact
-              rectification of its source pixels.
+              The source board is rectified from the reviewer-supplied corners.
+              Click a square, use arrows to navigate, type a piece letter to set
+              it and advance, or press Space to advance unchanged. The
+              accessible selects remain available below.
             </p>
             <canvas
               id="square-crop"
@@ -399,9 +423,6 @@
             <div class="review-actions">
               <button type="button" id="undo">Undo</button>
               <button type="button" id="redo">Redo</button>
-              <button type="button" id="mark-correction">
-                Mark correction
-              </button>
               <label
                 >Board labeler
                 <select id="reread-labeler">
@@ -444,7 +465,10 @@
               ><input id="human" type="checkbox" /> I am a human reviewer</label
             >
             <p>
-              Active review time: <output id="elapsed">0</output> seconds.
+              Total active review time: <output id="elapsed">0</output> seconds.
+              Geometry <output id="geometry-elapsed">0</output>, entry
+              <output id="entry-elapsed">0</output>, post-proposal verification
+              <output id="verification-elapsed">0</output>.
               <button type="button" id="session-toggle">
                 Start optional 5-minute session
               </button>
@@ -499,6 +523,12 @@
           selectedCorner = 0,
           placing = -1,
           activeSeconds = 0,
+          geometrySeconds = 0,
+          entrySeconds = 0,
+          verificationSeconds = 0,
+          timingPhase = "geometry",
+          reviewMode = "scratch",
+          appliedReread = null,
           lastActive = Date.now(),
           lastInteraction = Date.now(),
           activeSquare = 0,
@@ -516,6 +546,7 @@
           touchedCorners = new Set(),
           touchedSquares = new Set(),
           extensionDraft = false,
+          draftInitialized = false,
           undoStack = [],
           redoStack = [],
           touched = false,
@@ -594,7 +625,8 @@
             !["boards", "negative", "partial", "unsupported"].includes(
               x.kind,
             ) ||
-            (x.reviewer !== undefined && !plainString(x.reviewer, 80))
+            (x.reviewer !== undefined && !plainString(x.reviewer, 80)) ||
+            (x.accepted !== undefined && typeof x.accepted !== "boolean")
           )
             throw Error("schema, image, geometry, or labels are invalid.");
           return x;
@@ -623,10 +655,25 @@
           complete: false,
         };
         extensionDraft = data.connected === true;
+        draftInitialized = Boolean(
+          data.draft || data.accepted || data.boards.length,
+        );
         if (data.connected && data.draft) {
           state = data.draft;
           activeSeconds = state.elapsed_seconds || 0;
           delete state.elapsed_seconds;
+          if (state.timing?.schema === "chess-ocr-review-timing/2") {
+            activeSeconds = state.timing.total_active_seconds;
+            geometrySeconds = state.timing.geometry_active_seconds;
+            entrySeconds = state.timing.entry_active_seconds;
+            verificationSeconds = state.timing.verification_active_seconds;
+            reviewMode = state.timing.mode;
+            appliedReread = state.timing.applied_reread;
+          } else {
+            entrySeconds = activeSeconds;
+            reviewMode = state.proposal_base?.length ? "assisted" : "scratch";
+          }
+          delete state.timing;
           if (Array.isArray(state.proposal_base))
             proposedBoards = state.proposal_base;
           if (typeof state.proposal_run === "string")
@@ -671,6 +718,7 @@
               ? {
                   ...state,
                   elapsed_seconds: Math.min(14400, activeSeconds),
+                  timing: timingState(),
                   proposal_base: proposedBoards,
                   proposal_run: activeProposalRun,
                   touched: {
@@ -685,6 +733,21 @@
                   elapsed_seconds: Math.min(14400, activeSeconds),
                 },
           });
+        }
+        function timingState() {
+          return {
+            schema: "chess-ocr-review-timing/2",
+            total_active_seconds: Math.min(14400, activeSeconds),
+            geometry_active_seconds: Math.min(14400, geometrySeconds),
+            entry_active_seconds: Math.min(14400, entrySeconds),
+            verification_active_seconds: Math.min(14400, verificationSeconds),
+            mode: reviewMode,
+            applied_reread: appliedReread,
+          };
+        }
+        function phase(value) {
+          active();
+          timingPhase = value;
         }
         if (data.connected) {
           $("export").textContent = "Submit review & next";
@@ -724,30 +787,15 @@
                 !plainString(event.data.warning, 300)
               )
                 return;
-              if (
-                (state.boards.length || state.kind !== "boards") &&
-                !window.confirm(
-                  "Replace this draft's board geometry and labels with the unqualified model proposal? Reviewer identity is preserved, but human-review declarations and review time are cleared.",
-                )
-              )
-                return;
-              state.boards = proposed.map((board) => ({
-                corners: board.corners.map((point) => point.slice()),
-                labels: board.labels.slice(),
-                orientation: "unknown",
-              }));
-              state.kind = "boards";
-              state.human = false;
-              state.complete = false;
-              activeSeconds = 0;
-              lastActive = Date.now();
-              lastInteraction = lastActive;
-              selected = 0;
-              placing = -1;
-              changed();
+              applyProposal({
+                boards: proposed.map((board) => ({
+                  ...board,
+                  orientation: "unknown",
+                })),
+              });
               $("status").textContent =
                 event.data.warning +
-                " This proposal is only a starting point; human inspection is still required.";
+                " It is ready to apply explicitly; current labels were not changed.";
             }
             if (event.data?.type === "proposal")
               applyProposal(event.data.proposal);
@@ -827,17 +875,26 @@
             ) {
               remember();
               board().labels = event.data.result.labels.slice();
+              proposedBoards[selected] = {
+                corners: board().corners.map((point) => point.slice()),
+                labels: event.data.result.labels.slice(),
+                orientation: board().orientation,
+              };
               proposedEvidence[selected] = {
                 probabilities: event.data.result.probabilities,
                 uncertain: event.data.result.uncertain,
               };
-              restartReviewAfterProposalChange();
+              restartReviewAfterProposalChange({
+                request_id: rereadRequest,
+                provider_id:
+                  event.data.result.provider?.id || $("reread-labeler").value,
+              });
               touchedBoards.add("reread:" + selected);
               touched = true;
               proposalStatus =
                 "Re-read labels applied explicitly; geometry and prior labels remain available through Undo.";
               $("reread-status").textContent =
-                "Proposal applied. Human-review declarations and time were cleared; inspect every square.";
+                "Proposal applied. Declarations and the current verification pass were reset; total active time was preserved.";
               rereadRequest = null;
               rereadResult = null;
               changed();
@@ -905,11 +962,13 @@
           render();
           notifyDraft();
         }
-        function restartReviewAfterProposalChange() {
+        function restartReviewAfterProposalChange(rereadIdentity = null) {
           state.human = false;
           state.complete = false;
-          activeSeconds = 0;
-          sessionStartSeconds = 0;
+          verificationSeconds = 0;
+          reviewMode = "assisted";
+          appliedReread = rereadIdentity;
+          timingPhase = "verification";
           lastActive = Date.now();
           lastInteraction = lastActive;
         }
@@ -922,13 +981,16 @@
           $("reviewer").value = state.reviewer;
           $("human").checked = state.human;
           $("complete-page").checked = state.complete;
+          $("draft-start").hidden = draftInitialized;
+          $("start-proposal").disabled = proposedBoards.length === 0;
           const exists = !!board();
           $("board-editor").hidden = !exists;
           $("no-board").hidden = exists;
           $("delete-board").disabled = !exists;
           $("place-corners").disabled = !exists;
           $("use-image-edges").disabled = !exists;
-          $("add-board").disabled = state.boards.length >= 64;
+          $("add-board").disabled =
+            !draftInitialized || state.boards.length >= 64;
           $("undo").disabled = !undoStack.length;
           $("redo").disabled = !redoStack.length;
           $("proposal-status").textContent =
@@ -944,6 +1006,12 @@
           $("cancel-reread").hidden = !rereadRequest || Boolean(rereadResult);
           $("apply-reread").hidden = !rereadResult;
           $("zoom").value = Math.round(zoom * 100) + "%";
+          $("elapsed").value = String(Math.floor(activeSeconds));
+          $("geometry-elapsed").value = String(Math.floor(geometrySeconds));
+          $("entry-elapsed").value = String(Math.floor(entrySeconds));
+          $("verification-elapsed").value = String(
+            Math.floor(verificationSeconds),
+          );
           $("page-wrap").style.width = Math.round(zoom * 100) + "%";
           const sessionElapsed = Math.max(
             0,
@@ -996,37 +1064,41 @@
                   return;
                 remember();
                 state.boards[i] = JSON.parse(JSON.stringify(proposedBoards[i]));
+                proposedBoards = proposedBoards.map((candidate) =>
+                  JSON.parse(JSON.stringify(candidate)),
+                );
                 restartReviewAfterProposalChange();
                 touchedBoards.add("replace:" + i);
                 touched = true;
                 proposalStatus =
-                  "Proposal copied into current board; review declarations and time were cleared, and the compare overlay remains available.";
+                  "Proposal copied into current board; declarations and the current verification pass were reset. Total active time was preserved.";
                 changed();
               });
               host.append(replace);
             }
           });
-          proposedBoards
-            .slice(state.boards.length)
-            .forEach((proposal, offset) => {
-              const proposalIndex = state.boards.length + offset;
-              const add = document.createElement("button");
-              add.type = "button";
-              add.textContent = "Add proposed board " + (proposalIndex + 1);
-              add.addEventListener("click", () => {
-                if (state.boards.length >= 64) return;
-                remember();
-                state.kind = "boards";
-                state.boards.push(JSON.parse(JSON.stringify(proposal)));
-                restartReviewAfterProposalChange();
-                selected = state.boards.length - 1;
-                touchedBoards.add("add-proposal:" + proposalIndex);
-                proposalStatus =
-                  "Proposed board added explicitly; review declarations and time were cleared, so inspect its geometry and every square.";
-                changed();
-              });
-              host.append(add);
+          (draftInitialized
+            ? proposedBoards.slice(state.boards.length)
+            : []
+          ).forEach((proposal, offset) => {
+            const proposalIndex = state.boards.length + offset;
+            const add = document.createElement("button");
+            add.type = "button";
+            add.textContent = "Add proposed board " + (proposalIndex + 1);
+            add.addEventListener("click", () => {
+              if (state.boards.length >= 64) return;
+              remember();
+              state.kind = "boards";
+              state.boards.push(JSON.parse(JSON.stringify(proposal)));
+              restartReviewAfterProposalChange();
+              selected = state.boards.length - 1;
+              touchedBoards.add("add-proposal:" + proposalIndex);
+              proposalStatus =
+                "Proposed board added explicitly; declarations and the current verification pass were reset, so inspect its geometry and every square.";
+              changed();
             });
+            host.append(add);
+          });
         }
         function proposalLabel(candidate, index) {
           const providers = Array.isArray(candidate?.providers)
@@ -1091,25 +1163,40 @@
             /^[a-f0-9]{64}$/.test(candidate.runId)
               ? candidate.runId
               : null;
-          const untouchedNewDraft =
-            !data.draft && !touched && state.kind === "boards";
-          if (untouchedNewDraft) {
-            state.boards = proposedBoards.map((b) =>
-              JSON.parse(JSON.stringify(b)),
-            );
-            selected = state.boards.length ? 0 : -1;
-            proposalStatus =
-              "Valid proposal autofilled into this untouched new draft. Inspect every square before accepting.";
-          } else {
-            proposalStatus =
-              "Proposal loaded as green compare overlay; current edits were preserved.";
-          }
+          proposalStatus = draftInitialized
+            ? "Proposal loaded as green compare overlay; current edits were preserved."
+            : "Proposal available. Choose Start empty or Apply proposal; the draft has not been changed.";
           render();
         }
         $("proposal-choice").addEventListener("change", () => {
           const candidate =
             availableProposals[Number($("proposal-choice").value)];
           if (candidate) applyProposal(candidate);
+        });
+        $("start-empty").addEventListener("click", () => {
+          draftInitialized = true;
+          reviewMode = "scratch";
+          timingPhase = "geometry";
+          proposalStatus = proposedBoards.length
+            ? "Scratch draft started; the proposal remains available for comparison."
+            : "Scratch draft started.";
+          changed();
+          $("add-board").focus();
+        });
+        $("start-proposal").addEventListener("click", () => {
+          if (!proposedBoards.length) return;
+          remember();
+          state.kind = "boards";
+          state.boards = proposedBoards.map((candidate) =>
+            JSON.parse(JSON.stringify(candidate)),
+          );
+          draftInitialized = true;
+          selected = 0;
+          restartReviewAfterProposalChange();
+          touchedBoards.add("apply-proposal");
+          proposalStatus =
+            "Proposal applied explicitly. Total active time was preserved; inspect geometry and all 64 squares.";
+          changed();
         });
         function renderGeometry() {
           const host = $("corner-fields");
@@ -1184,6 +1271,7 @@
               select.append(o);
             });
             select.addEventListener("change", () => {
+              phase(reviewMode === "assisted" ? "verification" : "entry");
               remember();
               board().labels[i] = select.value;
               touchedSquares.add(selected + ":" + i);
@@ -1194,6 +1282,7 @@
             });
             select.addEventListener("focus", () => {
               activeSquare = i;
+              phase(reviewMode === "assisted" ? "verification" : "entry");
               drawCrop();
             });
             select.addEventListener("keydown", (event) => {
@@ -1218,8 +1307,9 @@
               touchedSquares.add(selected + ":" + i);
               touched = true;
               active();
+              activeSquare = Math.min(63, i + 1);
               renderLabels();
-              host.querySelectorAll("select")[i].focus();
+              host.querySelectorAll("select")[activeSquare].focus();
               notifyDraft();
             });
             cell.append(text, select);
@@ -1237,6 +1327,7 @@
             );
             b.addEventListener("click", () => {
               if (!board()) return;
+              phase(reviewMode === "assisted" ? "verification" : "entry");
               remember();
               board().labels[activeSquare] = piece;
               touchedSquares.add(selected + ":" + activeSquare);
@@ -1334,59 +1425,71 @@
           drawCrop();
         }
         function drawCrop() {
-          const cv = $("crop"),
-            b = board();
-          if (!b) return;
-          const xs = b.corners.map((p) => p[0]),
-            ys = b.corners.map((p) => p[1]);
-          const x = Math.max(0, Math.floor(Math.min(...xs))),
-            y = Math.max(0, Math.floor(Math.min(...ys))),
-            w = Math.min(data.width - x, Math.ceil(Math.max(...xs)) - x),
-            h = Math.min(data.height - y, Math.ceil(Math.max(...ys)) - y);
-          const ctx = cv.getContext("2d");
+          const cv = $("rectified-board"),
+            b = board(),
+            ctx = cv.getContext("2d");
           ctx.clearRect(0, 0, cv.width, cv.height);
-          const scale = w && h ? Math.min(cv.width / w, cv.height / h) : 0,
-            drawWidth = w * scale,
-            drawHeight = h * scale,
-            offsetX = (cv.width - drawWidth) / 2,
-            offsetY = (cv.height - drawHeight) / 2;
-          if (w && h)
-            ctx.drawImage(
-              img,
-              x,
-              y,
-              w,
-              h,
-              offsetX,
-              offsetY,
-              drawWidth,
-              drawHeight,
-            );
-          if (!w || !h || !validBoard(b, data.width, data.height)) return;
-          const line = (from, to) => {
-            ctx.moveTo(
-              offsetX + (from[0] - x) * scale,
-              offsetY + (from[1] - y) * scale,
-            );
-            ctx.lineTo(
-              offsetX + (to[0] - x) * scale,
-              offsetY + (to[1] - y) * scale,
-            );
-          };
-          ctx.strokeStyle = "#e52020";
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          for (let i = 0; i <= 8; i++) {
-            line(gridPoint(i / 8, 0), gridPoint(i / 8, 1));
-            line(gridPoint(0, i / 8), gridPoint(1, i / 8));
+          if (!b || !validBoard(b, data.width, data.height)) return;
+          const source = raster(),
+            output = ctx.createImageData(cv.width, cv.height);
+          for (let y = 0; y < cv.height; y++) {
+            const v = (y + 0.5) / cv.height;
+            for (let x = 0; x < cv.width; x++) {
+              const point = gridPoint((x + 0.5) / cv.width, v),
+                sx = Math.max(0, Math.min(data.width - 1, point[0])),
+                sy = Math.max(0, Math.min(data.height - 1, point[1])),
+                x0 = Math.floor(sx),
+                y0 = Math.floor(sy),
+                x1 = Math.min(data.width - 1, x0 + 1),
+                y1 = Math.min(data.height - 1, y0 + 1),
+                tx = sx - x0,
+                ty = sy - y0,
+                destination = (y * cv.width + x) * 4;
+              for (let channel = 0; channel < 4; channel++) {
+                const top =
+                    source.data[(y0 * data.width + x0) * 4 + channel] *
+                      (1 - tx) +
+                    source.data[(y0 * data.width + x1) * 4 + channel] * tx,
+                  bottom =
+                    source.data[(y1 * data.width + x0) * 4 + channel] *
+                      (1 - tx) +
+                    source.data[(y1 * data.width + x1) * 4 + channel] * tx;
+                output.data[destination + channel] = Math.round(
+                  top * (1 - ty) + bottom * ty,
+                );
+              }
+            }
           }
-          ctx.stroke();
+          ctx.putImageData(output, 0, 0);
+          const cell = cv.width / 8;
+          ctx.strokeStyle = "rgba(229,32,32,.8)";
+          ctx.lineWidth = 1;
+          for (let line = 0; line <= 8; line++) {
+            ctx.beginPath();
+            ctx.moveTo(line * cell, 0);
+            ctx.lineTo(line * cell, cv.height);
+            ctx.moveTo(0, line * cell);
+            ctx.lineTo(cv.width, line * cell);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = "#183c66";
+          ctx.lineWidth = 4;
+          ctx.strokeRect(
+            (activeSquare % 8) * cell + 2,
+            Math.floor(activeSquare / 8) * cell + 2,
+            cell - 4,
+            cell - 4,
+          );
           drawFocusedSquare();
           $("square-name").value =
             "Image row " +
             (Math.floor(activeSquare / 8) + 1) +
             ", column " +
             ((activeSquare % 8) + 1);
+          cv.setAttribute(
+            "aria-label",
+            `Rectified source board. Active square ${String.fromCharCode(97 + (activeSquare % 8))}${8 - Math.floor(activeSquare / 8)}. Click a square, use arrow keys to navigate, type a piece letter to enter and advance, or press Space to advance unchanged.`,
+          );
         }
         function drawFocusedSquare() {
           const canvas = $("square-crop"),
@@ -1448,6 +1551,67 @@
               (g * u + h * v + 1),
           ];
         }
+        function selectSquare(index, focusBoard = false) {
+          activeSquare = Math.max(0, Math.min(63, index));
+          phase(reviewMode === "assisted" ? "verification" : "entry");
+          drawCrop();
+          if (focusBoard) $("rectified-board").focus();
+        }
+        function enterSquare(piece, advance) {
+          if (!board() || !chars.includes(piece)) return;
+          phase(reviewMode === "assisted" ? "verification" : "entry");
+          remember();
+          board().labels[activeSquare] = piece;
+          touchedSquares.add(selected + ":" + activeSquare);
+          touched = true;
+          if (advance) activeSquare = Math.min(63, activeSquare + 1);
+          renderLabels();
+          drawCrop();
+          $("rectified-board").focus();
+          notifyDraft();
+        }
+        $("rectified-board").addEventListener("pointerdown", (event) => {
+          const bounds = $("rectified-board").getBoundingClientRect();
+          if (!bounds.width || !bounds.height) return;
+          const column = Math.max(
+              0,
+              Math.min(
+                7,
+                Math.floor(((event.clientX - bounds.left) * 8) / bounds.width),
+              ),
+            ),
+            row = Math.max(
+              0,
+              Math.min(
+                7,
+                Math.floor(((event.clientY - bounds.top) * 8) / bounds.height),
+              ),
+            );
+          selectSquare(row * 8 + column, true);
+          event.preventDefault();
+        });
+        $("rectified-board").addEventListener("keydown", (event) => {
+          if (
+            ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(
+              event.key,
+            )
+          ) {
+            event.preventDefault();
+            let row = Math.floor(activeSquare / 8),
+              column = activeSquare % 8;
+            if (event.key === "ArrowLeft") column = Math.max(0, column - 1);
+            if (event.key === "ArrowRight") column = Math.min(7, column + 1);
+            if (event.key === "ArrowUp") row = Math.max(0, row - 1);
+            if (event.key === "ArrowDown") row = Math.min(7, row + 1);
+            selectSquare(row * 8 + column, true);
+          } else if (event.key === " ") {
+            event.preventDefault();
+            selectSquare(activeSquare + 1, true);
+          } else if (chars.includes(event.key)) {
+            event.preventDefault();
+            enterSquare(event.key, true);
+          }
+        });
         window.addEventListener("resize", draw);
         function imagePoint(event) {
           const r = img.getBoundingClientRect();
@@ -1458,6 +1622,7 @@
         }
         $("overlay").addEventListener("pointerdown", (event) => {
           if (!board()) return;
+          phase("geometry");
           const p = imagePoint(event);
           if (placing >= 0) {
             remember();
@@ -1513,6 +1678,7 @@
         $("overlay").addEventListener("pointerup", finishCornerDrag);
         $("overlay").addEventListener("pointercancel", finishCornerDrag);
         $("overlay").addEventListener("keydown", (event) => {
+          phase("geometry");
           const numeric = Number(event.key);
           if (numeric >= 1 && numeric <= 4) {
             selectedCorner = numeric - 1;
@@ -1547,6 +1713,7 @@
           changed();
         });
         $("add-board").addEventListener("click", () => {
+          phase("geometry");
           remember();
           state.kind = "boards";
           state.boards.push(newBoard());
@@ -1557,6 +1724,7 @@
         });
         $("delete-board").addEventListener("click", () => {
           if (!board()) return;
+          phase("geometry");
           remember();
           touchedBoards.add("delete:" + selected);
           state.boards.splice(selected, 1);
@@ -1567,6 +1735,7 @@
         });
         $("place-corners").addEventListener("click", () => {
           if (board()) {
+            phase("geometry");
             placing = 0;
             selectedCorner = 0;
             $("click-help").textContent = "Click the TL corner.";
@@ -1577,6 +1746,7 @@
         });
         $("use-image-edges").addEventListener("click", () => {
           if (!board()) return;
+          phase("geometry");
           remember();
           board().corners = [
             [0, 0],
@@ -1595,6 +1765,7 @@
         });
         $("orientation").addEventListener("change", () => {
           if (board()) {
+            phase("geometry");
             remember();
             board().orientation = $("orientation").value;
             touchedBoards.add(String(selected));
@@ -1675,13 +1846,6 @@
           render();
           notifyDraft();
         });
-        $("mark-correction").addEventListener("click", () => {
-          corrections.add((selected < 0 ? 0 : selected) + ":" + activeSquare);
-          proposalStatus = "Current square marked as a human correction.";
-          active();
-          render();
-          notifyDraft();
-        });
         $("reread-labeler").addEventListener("change", render);
         $("reread-board").addEventListener("click", () => {
           const current = board();
@@ -1730,8 +1894,8 @@
           if (
             document.visibilityState === "visible" &&
             lastActive - lastInteraction < 60000
-          )
-            activeSeconds +=
+          ) {
+            const increment =
               Math.max(
                 0,
                 Math.min(
@@ -1739,8 +1903,20 @@
                   60000 - (lastActive - lastInteraction),
                 ),
               ) / 1000;
+            const charged = Math.min(increment, 14400 - activeSeconds);
+            activeSeconds += charged;
+            if (timingPhase === "geometry") geometrySeconds += charged;
+            else if (timingPhase === "verification")
+              verificationSeconds += charged;
+            else entrySeconds += charged;
+          }
           lastActive = now;
           $("elapsed").value = String(Math.floor(activeSeconds));
+          $("geometry-elapsed").value = String(Math.floor(geometrySeconds));
+          $("entry-elapsed").value = String(Math.floor(entrySeconds));
+          $("verification-elapsed").value = String(
+            Math.floor(verificationSeconds),
+          );
           if (sessionRunning)
             $("session-progress").value =
               Math.min(300, Math.floor(activeSeconds - sessionStartSeconds)) +
@@ -1816,7 +1992,7 @@
               notifyDraft();
               $("export").disabled = true;
               $("status").textContent = "Submitting review…";
-              post("submit", { proposal });
+              post("submit", { proposal, metrics: timingState() });
               return;
             }
             const blob = new Blob([JSON.stringify(proposal, null, 2) + "\n"], {

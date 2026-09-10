@@ -224,12 +224,17 @@ finally:
       true,
     );
     await editor
-      .getByText(/Synthetic-only test proposal 1.*human inspection/)
+      .getByText(
+        /Synthetic-only test proposal 1.*current labels were not changed/,
+      )
       .waitFor();
     assert.equal(
       await page.locator("#editor").evaluate((element) => element.inert),
       false,
     );
+    await editor
+      .getByRole("button", { name: "Apply proposal", exact: true })
+      .click();
     assert.equal(
       await editor.getByLabel("Square a8", { exact: true }).inputValue(),
       "K",
@@ -327,8 +332,17 @@ finally:
       .getByRole("button", { name: "Generate model proposal", exact: true })
       .click();
     await editor
-      .getByText(/Synthetic-only test proposal 2.*human inspection/)
+      .getByText(
+        /Synthetic-only test proposal 2.*current labels were not changed/,
+      )
       .waitFor();
+    assert.equal(
+      await editor.getByLabel("Square b8", { exact: true }).inputValue(),
+      "Q",
+    );
+    await editor
+      .getByRole("button", { name: "Use proposed board 1", exact: true })
+      .click();
     assert.equal(
       await editor.getByLabel("Square b8", { exact: true }).inputValue(),
       ".",
@@ -349,6 +363,9 @@ finally:
       .selectOption("white-bottom");
     await editor.getByLabel("I am a human reviewer", { exact: true }).check();
     await page.getByText("Draft saved on GX10", { exact: true }).waitFor();
+    const totalBeforeReload = Number(
+      await editor.locator("#elapsed").textContent(),
+    );
     await page.reload();
     await page.locator(".page-card").first().click();
     editor = page.frameLocator("#editor");
@@ -362,6 +379,10 @@ finally:
         .getByLabel("Reviewer identity", { exact: true })
         .inputValue(),
       "owner-test",
+    );
+    assert.ok(
+      Number(await editor.locator("#elapsed").textContent()) >=
+        totalBeforeReload,
     );
 
     const other = await context.newPage();

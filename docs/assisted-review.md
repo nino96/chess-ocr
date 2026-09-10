@@ -4,7 +4,7 @@ This is the issue #2 design and operating contract for machine-assisted review.
 It implements proposal tooling; it does not make a model prediction ground truth,
 complete the source-diverse dataset, or qualify recognition.
 
-## Recorded decisions — 2026-09-07
+## Provider separation
 
 - Board localization and 64-square labeling are separate capabilities. The
   dashboard selects one registered provider for each, so a localizer can be
@@ -18,11 +18,12 @@ complete the source-diverse dataset, or qualify recognition.
   `classical-grid-v1` is the second localization candidate for the bounded
   comparison. FENShot localization is bound to the installed detector/preprocessor
   code; labeling is bound to the exact ONNX bytes.
-- A valid proposal may prefill only a new, untouched draft. Loading or switching
-  a proposal after human interaction preserves the current draft and displays
-  the candidate for comparison. Replacing an edited board is an explicit,
-  confirmed per-board action, remains undoable, and clears the human-review
-  declarations and accumulated review time until the changed draft is inspected.
+- A new review explicitly begins with **Start empty** or **Apply proposal**.
+  Scratch entry is the default; loading or switching a proposal preserves the
+  current draft and displays the candidate for comparison. Replacing an edited
+  board is an explicit, confirmed per-board action and remains undoable. Applying
+  a proposal clears the human-review declarations and current verification pass,
+  but preserves total active time.
 - Proposal jobs can use TRAIN pages, or prospectively assigned development pages
   for the bounded promotion comparison. They never enumerate qualification,
   change annotations, accept pages, infer orientation, legalize a position, or
@@ -95,10 +96,12 @@ records, and retains registered immutable provider manifests.
 
 The focused dashboard filters pending, proposed, deferred, ambiguous/partial,
 accepted, or all pages. In the editor a reviewer can zoom, drag or keyboard-adjust
-corners, use the piece palette, move among squares with the keyboard, undo/redo,
-inspect uncertainty highlighting, switch proposal pairs without losing edits,
-mark corrections, and defer a page with a bounded reason. An optional five-minute
-session is a timebox only; it does not auto-submit or weaken complete-page review.
+corners, use the piece palette, click or touch a square on the rectified 8×8 source
+board, move among squares with arrows, enter a piece and advance, press Space to
+advance unchanged, use the accessible selects, undo/redo, inspect uncertainty
+highlighting, switch proposal pairs without losing edits, and defer a page with a
+bounded reason. An optional five-minute session is a timebox only; it does not
+auto-submit or weaken complete-page review.
 
 After drawing or correcting a complete grid, **Re-read this board** can run a
 registered exact-rectification labeler on that reviewer-supplied quadrilateral.
@@ -108,15 +111,20 @@ RGBA 768×768 quadrilateral rectification before its unchanged tile classifier;
 the retained v2 adapter uses its registered exact classifier preprocessing.
 
 The result remains a label-only proposal. **Apply re-read proposal** is explicit
-and undoable, preserves geometry, clears the human and complete-page declarations
-and restarts review timing. A page, draft or corner change makes the result stale.
-Cancellation and timeout preserve existing labels. Re-read is limited to TRAIN
-and DEV and no provider route accepts qualification.
+and undoable, preserves geometry and total active time, and clears the human and
+complete-page declarations plus the current post-proposal verification pass. A
+page, draft or corner change makes the result stale. Cancellation and timeout
+preserve existing labels. Re-read is limited to TRAIN and DEV and no provider
+route accepts qualification.
 
 The accepted review stores no probability payload in the human annotation.
-Separate local assistance evidence records active time, the proposal run,
-one-to-one board matches at polygon IoU 0.5, missed and false boards, mean corner
-movement in pixels and square widths, piece corrections and touched controls.
+Separate local `chess-ocr-review-metrics/2` evidence records total end-to-end
+active time; geometry, scratch entry and current post-proposal verification time;
+scratch or assisted mode; an applied re-read request/provider identity; the
+proposal run; one-to-one board matches at polygon IoU 0.5; missed and false
+boards; mean corner movement in pixels and square widths; automatically derived
+proposal-to-final piece corrections; and touched controls. Existing v1 drafts and
+metrics remain readable, and accepted annotation history is unchanged.
 Deferral never accepts a page. There is no manual baseline to compare against:
 the pages behind the earlier timing were destroyed in
 [the test-isolation incident](archive/dataset-incident-2026-09-07.md), so no
@@ -160,3 +168,22 @@ board**. Accepted annotations are never changed. If the gate, human truth, repor
 provider, or refiner becomes stale or unavailable, the dashboard safely returns
 to `fenshot-rectified-labeler-v1`. This selection is annotation assistance, not
 model promotion, end-to-end development scoring, or qualification evidence.
+
+## Classifier-only TRAIN diagnostic and prelaunch gate
+
+The classifier diagnostic uses exact accepted reviewer geometry from public
+TRAIN pages and runs only `fenshot-rectified-labeler-v1`. It does not run a
+localizer or detector and does not read DEV or qualification rows. It groups
+wrong-square evidence by recorded artwork and page condition. The command is
+foreground, identity-bound, reusable and capped at 64 boards inside the dataset
+compute ledger:
+
+```sh
+pnpm run dataset proposals classifier-diagnostic
+pnpm run dataset proposals classifier-prelaunch
+```
+
+The prelaunch command reads accepted TRAIN coverage only. It writes a local
+classifier blocker report until the existing real-data gate is met; it does not
+initialize a GPU or weaken the gate. A frozen launch manifest remains a later
+step after all dataset-separation and training prerequisites pass.

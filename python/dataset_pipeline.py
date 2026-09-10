@@ -39,6 +39,7 @@ SPLITS = {"train", "dev", "qualification", "regression"}
 MAX_CONFIG = 2 * 1024 * 1024
 MAX_PIXELS = 24_000_000
 MAX_EDGE = 8192
+MAX_PRIVATE_PDF_BYTES = 2 * 1024**3
 
 
 class Invalid(ValueError):
@@ -104,6 +105,36 @@ def atomic(path, payload):
 
 def write_json(path, value):
     atomic(path, (canonical(value) + "\n").encode())
+
+
+def plan_private_intake():
+    """Hash inbox PDFs for local planning without admitting, naming, or opening them."""
+    inbox = local_path("inbox")
+    require(inbox.is_dir() and not inbox.is_symlink(), "private inbox unavailable")
+    candidates = []
+    for path in sorted(inbox.iterdir(), key=lambda item: item.name):
+        require(path.is_file() and not path.is_symlink() and path.suffix.lower() == ".pdf",
+                "private inbox contains an unsupported entry")
+        require(0 < path.stat().st_size <= MAX_PRIVATE_PDF_BYTES, "private intake PDF byte ceiling")
+        sha256 = digest(path)
+        candidates.append({"id": "candidate-" + sha256[:12], "sha256": sha256,
+                           "bytes": path.stat().st_size})
+    with connect() as db:
+        known = {json.loads(row[0])["sha256"] for row in db.execute("SELECT body FROM sources")}
+    records = [{**item, "admission": "already-admitted" if item["sha256"] in known else "not-admitted",
+                "training_permission": "recorded" if item["sha256"] in known else "unknown",
+                "lineage": "recorded" if item["sha256"] in known else "unreviewed"}
+               for item in candidates]
+    report = {"schema": "chess-ocr-private-intake-plan/1", "records": records,
+              "automatic_admission": False, "content_inspected": False,
+              "qualification_used": False}
+    output = local_path("private-intake-plan.json")
+    write_json(output, report)
+    os.chmod(output, 0o600)
+    return {"state": "planned-only", "pdfs": len(records),
+            "unadmitted": sum(item["admission"] == "not-admitted" for item in records),
+            "training_permission_unknown": sum(item["training_permission"] == "unknown" for item in records),
+            "report": "work/dataset/private-intake-plan.json"}
 
 
 def connect():
@@ -884,6 +915,7 @@ def review_payload(sample_id):
         annotation = json.loads(sample["annotation"]) if sample["annotation"] else {"kind": "boards", "boards": []}
         return {"schema": "chess-ocr-dataset-review/1", "sample_id": sample_id,
                 "revision": sample["revision"], "image_sha256": sample["sha"],
+                "accepted": bool(sample["accepted"]),
                 "width": sample["width"], "height": sample["height"], **annotation,
                 "image_data_url": "data:image/png;base64," + base64.b64encode(local_path(sample["image"]).read_bytes()).decode()}
 
@@ -1385,7 +1417,7 @@ def build_export(clear_stop=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "start", "run", "_run", "stop", "status", "validate", "export", "export-start", "_export", "queue", "seal-qualification"):
+    for command in ("init", "start", "run", "_run", "stop", "status", "validate", "export", "export-start", "_export", "queue", "seal-qualification", "plan-private-intake"):
         sub.add_parser(command)
     budget = sub.add_parser("budget")
     for key in ("sources", "pages", "download_bytes", "storage_bytes", "cpu_seconds", "review_limit"):
@@ -1460,6 +1492,8 @@ def main():
                           "blocked_jobs": [dict(r) for r in db.execute("SELECT id,stage,state,error FROM jobs WHERE state='quarantined'")]}
         elif args.command == "seal-qualification":
             result = seal_qualification()
+        elif args.command == "plan-private-intake":
+            result = plan_private_intake()
         else:
             with connect() as db:
                 result = validate(db)

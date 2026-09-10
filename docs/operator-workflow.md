@@ -194,21 +194,24 @@ comparison review; a zero-error tiny batch is not a quality guarantee.
 
 ### Assisted-review behavior
 
-A valid proposal autofills only a new untouched draft. If you have edited the
-page, switching the proposal pair keeps those edits and draws the candidate as a
-comparison overlay. **Use proposed board** is an explicit replacement; edited
-boards require confirmation and Undo remains available. Yellow squares have
-uncertain or missing provider evidence, not permission to skip confident squares.
-Use the optional five-minute session for a short correction batch, or defer with
-the closest bounded reason. Neither action auto-accepts a page.
+Choose **Start empty** to annotate from scratch or **Apply proposal** to use the
+loaded candidate. Scratch is the default and a proposal never autofills the
+draft. If you have edited the page, switching the proposal pair keeps those edits
+and draws the candidate as a comparison overlay. **Use proposed board** is an
+explicit replacement; edited boards require confirmation and Undo remains
+available. Yellow squares have uncertain or missing provider evidence, not
+permission to skip confident squares. Use the optional five-minute session for a
+short correction batch, or defer with the closest bounded reason. Neither action
+auto-accepts a page.
 
-The selected-board workspace now mirrors the browser baseline conveniences: a
-full 8×8 grid overlay, numbered drag handles, corner keyboard nudging, Fit and
-image-edge actions, direct piece-key entry and collapsible numeric geometry.
+The selected-board workspace includes a full 8×8 grid overlay, numbered drag
+handles, corner keyboard nudging, Fit and image-edge actions, a clickable and
+touchable rectified source board, direct piece-key entry with advance, arrow and
+Space navigation, accessible selects and collapsible numeric geometry.
 After correcting a valid grid, **Re-read this board** may generate a label-only
-proposal on that exact geometry. Applying it is explicit and undoable and clears
-the human declarations until all squares are inspected again. It is unavailable
-for qualification.
+proposal on that exact geometry. Applying it is explicit and undoable, preserves
+total active time, and clears the human declarations and current verification pass
+until all squares are inspected again. It is unavailable for qualification.
 
 The agent uses only a small classical/FENShot smoke screen to validate the
 diagnostic path. Once the issue #3 adapter is merged, the meaningful identical-input
@@ -219,12 +222,11 @@ commands and the provider boundary are in [assisted dataset review](assisted-rev
 
 ## 5. Decide the larger collection budget
 
-Automatic board proposals and piece-label prefilling are implemented framework
-work. The
-[recorded decision](decisions/2026-09-06-automatic-annotation-proposals.md)
-keeps FENShot as baseline and classical localization as a diagnostic. The
-still-pending promotion comparison is the issue #3 model versus FENShot. The agent
-owns running and reporting it; your role is the agreed short independent review.
+Optional board proposals and piece-label assistance are framework work. The
+[scratch-first classifier decision](decisions/2026-09-11-scratch-first-classifier-prelaunch.md)
+keeps localization and detection fixed while classifier evidence is improved on
+exact accepted geometry. No additional owner review batch is part of that work
+package.
 
 After the first review batch, the agent should bring you a concrete proposal with:
 

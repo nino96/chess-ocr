@@ -93,6 +93,9 @@ def _provider_tables(db):
         CREATE TABLE IF NOT EXISTS development_reference_comparisons(
           id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL,
           result TEXT, created REAL NOT NULL, heartbeat REAL NOT NULL, error TEXT);
+        CREATE TABLE IF NOT EXISTS classifier_diagnostics(
+          id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL,
+          result TEXT, created REAL NOT NULL, error TEXT);
     """)
 
 
@@ -1397,7 +1400,7 @@ def _iou(a, b):
     return overlap / union if union > 0 else 0
 
 
-def review_metrics(final_annotation, draft, elapsed_seconds):
+def review_metrics(final_annotation, draft, elapsed_seconds, timing=None):
     proposed = draft.get("proposal_base", []) if isinstance(draft, dict) else []
     final = final_annotation.get("boards", [])
     pairs = sorted((( _iou(a["corners"], b["corners"]), ai, bi)
@@ -1417,14 +1420,26 @@ def review_metrics(final_annotation, draft, elapsed_seconds):
                         "mean_corner_squares": (sum(distances)/4)/(edge/8) if edge else None,
                         "piece_corrections": sum(x != y for x,y in zip(a["labels"],b["labels"]))})
     touched = draft.get("touched", {}) if isinstance(draft, dict) else {}
-    return {"schema": "chess-ocr-review-metrics/1", "proposal_run": draft.get("proposal_run") if isinstance(draft,dict) else None,
+    base = {"schema": "chess-ocr-review-metrics/1", "proposal_run": draft.get("proposal_run") if isinstance(draft,dict) else None,
             "active_seconds": elapsed_seconds, "proposal_boards": len(proposed), "review_boards": len(final),
             "matched_boards": matched, "false_boards": len(proposed)-len(used_a),
             "missed_boards": len(final)-len(used_b),
             "touched": touched if isinstance(touched,dict) else {}}
+    if timing is None:
+        return base
+    # The server owns validation; keeping this calculation pure makes correction
+    # evidence independently testable without changing accepted annotation bytes.
+    total_corrections = sum(item["piece_corrections"] for item in matched)
+    return {**base, "schema": "chess-ocr-review-metrics/2",
+            "total_active_seconds": timing["total_active_seconds"],
+            "geometry_active_seconds": timing["geometry_active_seconds"],
+            "entry_active_seconds": timing["entry_active_seconds"],
+            "verification_active_seconds": timing["verification_active_seconds"],
+            "mode": timing["mode"], "applied_reread": timing["applied_reread"],
+            "proposal_to_final_corrections": total_corrections}
 
 
-def record_review_metrics(sample_id, reviewer, final_annotation, elapsed_seconds):
+def record_review_metrics(sample_id, reviewer, final_annotation, elapsed_seconds, timing=None):
     """Attach derived assistance cost to the immutable human review decision."""
     with p.writer(), p.connect() as db:
         _provider_tables(db)
@@ -1433,9 +1448,157 @@ def record_review_metrics(sample_id, reviewer, final_annotation, elapsed_seconds
         p.require(review is not None, "review decision missing for metrics")
         draft = db.execute("SELECT body FROM web_drafts WHERE sample=?", (sample_id,)).fetchone()
         body = json.loads(draft["body"]) if draft else {}
-        metric = review_metrics(final_annotation,body,elapsed_seconds)
+        metric = review_metrics(final_annotation,body,elapsed_seconds,timing)
         db.execute("INSERT OR IGNORE INTO review_metrics VALUES (?,?)", (review["id"],p.canonical(metric)))
     return metric
+
+
+def _accepted_public_train(db):
+    """Select public TRAIN truth without reading DEV or qualification rows."""
+    rows = db.execute("""SELECT s.*,o.body AS source_body FROM samples s
+        JOIN sources o ON o.id=s.source
+        WHERE s.accepted=1 AND json_extract(o.body,'$.split')='train'
+          AND s.source NOT IN (SELECT source FROM exclusions)
+          AND EXISTS (SELECT 1 FROM source_history h
+                      WHERE h.source=s.source AND h.action='admitted')
+        ORDER BY s.source,s.page""").fetchall()
+    records = []
+    for row in rows:
+        source = p.source_validate(json.loads(row["source_body"]))
+        p.require(source.get("private") is False, "classifier diagnostic requires public TRAIN")
+        annotation = p.annotation_validate(json.loads(row["annotation"]), row["width"], row["height"])
+        p.require(db.execute("""SELECT 1 FROM reviews WHERE sample=? AND revision=?
+                    AND content=? AND human=1""", (row["id"],row["revision"],row["annotation"])).fetchone(),
+                  "classifier diagnostic requires current human truth")
+        page = p.local_path(row["image"])
+        p.require(page.is_file() and not page.is_symlink() and p.digest(page) == row["sha"],
+                  "classifier diagnostic source image changed")
+        records.append((dict(row), source, annotation))
+    p.require(records, "no accepted public TRAIN boards")
+    return records
+
+
+def classifier_diagnostic(*, execute=None):
+    """Run FENShot on exact accepted public TRAIN geometry; never inspect held-out rows."""
+    execute = execute or _execute_reference_labeler
+    with p.writer(), p.connect() as db:
+        _provider_tables(db)
+        selected = _accepted_public_train(db)
+        provider_row = db.execute("""SELECT * FROM provider_manifests
+            WHERE id='fenshot-rectified-labeler-v1' AND capability='labels'""").fetchone()
+        p.require(provider_row is not None, "FENShot exact-grid provider unavailable")
+        manifest = validate_manifest(json.loads(provider_row["body"]), allow_builtin=True)
+        inputs = [{"sample_id": row["id"], "revision": row["revision"],
+                   "image_sha256": row["sha"], "annotation_sha256": p.identity(annotation),
+                   "source_sha256": p.identity(source), "boards": len(annotation["boards"])}
+                  for row,source,annotation in selected]
+        body = {"schema": "chess-ocr-classifier-diagnostic/1", "scope": "classifier-only-accepted-public-train-exact-geometry",
+                "provider": {"id": manifest["id"], "sha256": provider_row["sha"]},
+                "diagnostic_code_sha256": p.digest(Path(__file__).resolve()),
+                "inputs": inputs, "qualification_used": False, "development_used": False}
+        diagnostic_id = p.identity(body)
+        prior = db.execute("SELECT state,result FROM classifier_diagnostics WHERE id=?",
+                           (diagnostic_id,)).fetchone()
+        if prior and prior["state"] == "complete" and prior["result"]:
+            result = json.loads(prior["result"])
+            return {"state": "reused", "diagnostic_id": diagnostic_id,
+                    "report": result["report"], "boards": result["boards"],
+                    "wrong_squares": result["wrong_squares"]}
+        p.require(prior is None, "matching classifier diagnostic is incomplete; inspect local state")
+        boards = sum(item["boards"] for item in inputs)
+        p.require(boards <= 64, "classifier diagnostic exceeds the 64-board ceiling")
+        seconds = boards * REREAD_SECONDS
+        accounting = p.cumulative_accounting(db)
+        p.require(accounting["reserved_compute_seconds"] + seconds <= p.meta(db,"budget")["cpu_seconds"],
+                  "classifier diagnostic compute reservation exceeds dataset budget")
+        now = time.time()
+        db.execute("INSERT INTO classifier_diagnostics VALUES (?,?,?,?,?,NULL)",
+                   (diagnostic_id,"running",p.canonical(body),None,now))
+        db.execute("INSERT INTO reservations(job,bytes,seconds,at) VALUES (0,0,?,?)", (seconds,now))
+    groups, cases, total_wrong, exact_boards = {}, [], 0, 0
+    report_path = p.local_path(f"proposals/classifier-diagnostics/{diagnostic_id}.json")
+    stop_path = p.local_path(f"proposals/classifier-diagnostics/{diagnostic_id}.stop")
+    try:
+        for row,source,annotation in selected:
+            for board_index, board in enumerate(annotation["boards"]):
+                result = execute(row,board_index,board["corners"],manifest,diagnostic_id,stop_path)
+                score = _score_reference(board["labels"],result)
+                total_wrong += score["mismatched_squares"]
+                exact_boards += int(score["mismatched_squares"] == 0)
+                confusion = {}
+                for index in score["mismatch_indices"]:
+                    key = f"{board['labels'][index]}>{result['labels'][index]}"
+                    confusion[key] = confusion.get(key,0) + 1
+                case = {"sample_id": row["id"], "board": board_index,
+                        "artwork": source["lineage"]["artwork"],
+                        "conditions": source["conditions"], **score, "confusion": confusion,
+                        "provider_timing_ms": result["timings"]["totalMs"]}
+                cases.append(case)
+                for kind, names in (("artwork",source["lineage"]["artwork"]),
+                                    ("condition",source["conditions"])):
+                    for name in names:
+                        group = groups.setdefault(f"{kind}:{name}", {"kind": kind, "name": name,
+                            "boards": 0, "exact_boards": 0, "wrong_squares": 0,
+                            "confidently_wrong_squares_at_0_99": 0, "confusion": {}})
+                        group["boards"] += 1
+                        group["exact_boards"] += int(score["mismatched_squares"] == 0)
+                        group["wrong_squares"] += score["mismatched_squares"]
+                        group["confidently_wrong_squares_at_0_99"] += score["confidently_wrong_squares_at_0_99"]
+                        for key,count in confusion.items():
+                            group["confusion"][key] = group["confusion"].get(key,0) + count
+        report = {**body, "diagnostic_id": diagnostic_id, "boards": len(cases),
+                  "exact_boards": exact_boards, "wrong_squares": total_wrong,
+                  "groups": [groups[key] for key in sorted(groups)], "cases": cases}
+        p.write_json(report_path,report)
+        report_name = (str(report_path.relative_to(p.REPO)) if report_path.is_relative_to(p.REPO)
+                       else str(report_path))
+        saved = {"report": report_name, "report_sha256": p.digest(report_path),
+                 "boards": len(cases), "wrong_squares": total_wrong}
+        with p.writer(), p.connect() as db:
+            db.execute("UPDATE classifier_diagnostics SET state='complete',result=? WHERE id=?",
+                       (p.canonical(saved),diagnostic_id))
+        return {"state": "complete", "diagnostic_id": diagnostic_id, **saved}
+    except Exception as exc:
+        with p.writer(), p.connect() as db:
+            db.execute("UPDATE classifier_diagnostics SET state='failed',error=? WHERE id=?",
+                       (str(exc)[:300],diagnostic_id))
+        raise
+
+
+def classifier_prelaunch():
+    """Write an exact TRAIN-only blocker until the existing real-data gate is met."""
+    with p.connect() as db:
+        rows = db.execute("""SELECT s.*,o.body AS source_body FROM samples s
+            JOIN sources o ON o.id=s.source WHERE s.accepted=1
+              AND json_extract(o.body,'$.split')='train'
+              AND s.source NOT IN (SELECT source FROM exclusions) ORDER BY s.id""").fetchall()
+    boards, artworks, sources, samples = 0, set(), set(), []
+    for row in rows:
+        source = p.source_validate(json.loads(row["source_body"]))
+        annotation = p.annotation_validate(json.loads(row["annotation"]),row["width"],row["height"])
+        boards += len(annotation["boards"])
+        artworks.update(source["lineage"]["artwork"])
+        sources.add(row["source"])
+        samples.append([row["id"],row["sha"],row["revision"],p.identity(annotation)])
+    blockers = []
+    if boards < 300:
+        blockers.append({"gate": "accepted-real-train-boards", "required": 300, "actual": boards})
+    if len(artworks) < 6:
+        blockers.append({"gate": "independent-train-artwork-groups", "required": 6, "actual": len(artworks)})
+    report = {"schema": "chess-ocr-classifier-prelaunch/1", "state": "blocked" if blockers else "train-gate-met",
+              "scope": "classifier-only", "accepted_train_pages": len(rows), "accepted_train_boards": boards,
+              "train_sources": len(sources), "train_artwork_groups": len(artworks), "blockers": blockers,
+              "inputs_sha256": p.identity(samples),
+              "prelaunch_code_sha256": p.digest(Path(__file__).resolve()),
+              "qualification_accessed": False,
+              "gpu_initialized": False, "launch_manifest_created": False,
+              "next": ("collect and human-review missing TRAIN coverage" if blockers
+                       else "freeze development/qualification separation before proposing a launch manifest")}
+    identity = p.identity(report)
+    path = p.local_path(f"prelaunch/classifier-{identity}.json")
+    p.write_json(path,report)
+    report_name = str(path.relative_to(p.REPO)) if path.is_relative_to(p.REPO) else str(path)
+    return {**report, "report": report_name, "report_sha256": p.digest(path)}
 
 
 def main():
@@ -1450,6 +1613,8 @@ def main():
     compare.add_argument("--after-repair", action="store_true")
     sub.add_parser("dev-reference-status")
     sub.add_parser("stop-dev-reference")
+    sub.add_parser("classifier-diagnostic")
+    sub.add_parser("classifier-prelaunch")
     register = sub.add_parser("register")
     register.add_argument("manifest")
     start = sub.add_parser("start")
@@ -1483,6 +1648,8 @@ def main():
                   args.candidate, after_repair=args.after_repair),
               "dev-reference-status": development_reference_status,
               "stop-dev-reference": stop_development_reference,
+              "classifier-diagnostic": classifier_diagnostic,
+              "classifier-prelaunch": classifier_prelaunch,
               "register": lambda: register_manifest(args.manifest),
               "start": lambda: create_run(args.localizer,args.labeler,args.scope,args.max_pages),
               "resume": lambda: resume(args.run_id,args.after_repair), "run": lambda: run(args.run_id),

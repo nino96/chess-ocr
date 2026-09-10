@@ -109,9 +109,12 @@ development comparison. They never:
 - infer orientation, legalize a position, or invent FEN fields;
 - satisfy the human or complete-page declarations.
 
-A valid proposal may prefill only a new, untouched draft. Replacing an edited
-board is an explicit, confirmed, undoable action that clears the declarations and
-accumulated review time, because the changed proposal needs a fresh inspection.
+A new review begins only after the reviewer explicitly chooses **Start empty** or
+**Apply proposal**; scratch entry is the default and no proposal is copied into a
+draft automatically. Applying or replacing a proposal is explicit, confirmed
+when it would overwrite edits, and undoable. It clears the human declarations and
+the current post-proposal verification pass while preserving total end-to-end
+active time.
 
 The proposal-provider contract is in [assisted dataset review](assisted-review.md).
 

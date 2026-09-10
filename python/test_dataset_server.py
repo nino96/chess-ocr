@@ -395,11 +395,16 @@ class DatasetServerTests(unittest.TestCase):
         state = {"boards": [board], "kind": "boards", "reviewer": "human", "human": True,
                  "complete": True, "elapsed_seconds": 12, "proposal_base": [board],
                  "proposal_run": None,
-                 "touched": {"boards": [], "corners": [], "squares": ["0:0"], "corrections": ["0:0"]}}
+                 "touched": {"boards": [], "corners": [], "squares": ["0:0"], "corrections": ["0:0"]},
+                 "timing": {"schema": "chess-ocr-review-timing/2", "total_active_seconds": 12,
+                            "geometry_active_seconds": 3, "entry_active_seconds": 5,
+                            "verification_active_seconds": 4, "mode": "assisted",
+                            "applied_reread": None}}
         envelope = {"sample_id": self.sample, "revision": 0,
                     "image_sha256": p.digest(p.local_path("pages/test-1.png")), "version": 0, "state": state}
         self.assertEqual(self.post("/api/draft", envelope, headers)[0], 200)
-        review = dict(self.review_data(), draft_version=1)
+        review = dict(self.review_data(), draft_version=1, elapsed_seconds=12,
+                      review_metrics=state["timing"])
         status, _, body = self.post("/api/review", review, headers)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["assistance_metrics"], "recorded")
@@ -408,6 +413,8 @@ class DatasetServerTests(unittest.TestCase):
         self.assertEqual(metric["missed_boards"], 0)
         self.assertEqual(metric["false_boards"], 0)
         self.assertEqual(metric["matched_boards"][0]["piece_corrections"], 0)
+        self.assertEqual(metric["schema"], "chess-ocr-review-metrics/2")
+        self.assertEqual(metric["total_active_seconds"], 12)
 
         second = self.make_second_sample("defer", "train")
         payload = {"sample_id": second, "revision": 0,
@@ -417,6 +424,24 @@ class DatasetServerTests(unittest.TestCase):
         status, _, body = self.request("GET", "/api/queue", headers={"Cookie": cookie})
         deferred = next(x for x in json.loads(body)["pages"] if x["id"] == second)
         self.assertEqual(deferred["deferred_reason"], "ambiguous")
+
+    def test_v2_timing_rejects_mismatch_bounds_and_invalid_reread_identity(self):
+        timing = {"schema": "chess-ocr-review-timing/2", "total_active_seconds": 12,
+                  "geometry_active_seconds": 3, "entry_active_seconds": 5,
+                  "verification_active_seconds": 4, "mode": "assisted",
+                  "applied_reread": None}
+        self.assertEqual(s.timing_state(timing, 12), timing)
+        invalid = (
+            {**timing, "total_active_seconds": 11},
+            {**timing, "geometry_active_seconds": 14401},
+            {**timing, "mode": "scratch", "applied_reread": {
+                "request_id": "a" * 64, "provider_id": "fenshot-rectified-labeler-v1"}},
+            {**timing, "applied_reread": {
+                "request_id": "not-a-hash", "provider_id": "fenshot-rectified-labeler-v1"}},
+        )
+        for changed in invalid:
+            with self.subTest(changed=changed), self.assertRaises(p.Invalid):
+                s.timing_state(changed, 12)
 
     def test_direct_human_acceptance_stale_submission_and_action_allowlist(self):
         cookie = self.handshake()

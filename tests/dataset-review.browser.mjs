@@ -185,7 +185,7 @@ test("offline review edits image-relative labels, exports versioned decisions an
     assert.equal(await page.locator("#labels select").count(), 64);
     assert.match(
       await page.locator("#proposal-status").textContent(),
-      /autofilled/,
+      /preserved/,
     );
     assert.equal(await page.locator("#labels .uncertain").count(), 64);
     assert.equal(await page.locator("#piece-palette button").count(), 13);
@@ -264,12 +264,12 @@ test("offline review edits image-relative labels, exports versioned decisions an
     );
     assert.equal(
       await page.locator(":focus").getAttribute("aria-label"),
-      "Square a8",
+      "Square b8",
     );
     await page.keyboard.press("Tab");
     assert.equal(
       await page.locator(":focus").getAttribute("aria-label"),
-      "Square b8",
+      "Square c8",
     );
     await page.keyboard.press("Shift+Tab");
     await page.getByRole("button", { name: "Undo", exact: true }).click();
@@ -297,6 +297,9 @@ test("offline review edits image-relative labels, exports versioned decisions an
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByLabel("I am a human reviewer", { exact: true }).check();
     await page.locator("#complete-page").check();
+    const elapsedBeforeProposal = Number(
+      await page.locator("#elapsed").textContent(),
+    );
     await page
       .getByRole("button", { name: "Use proposed board 1", exact: true })
       .click();
@@ -311,7 +314,14 @@ test("offline review edits image-relative labels, exports versioned decisions an
       false,
     );
     assert.equal(await page.locator("#complete-page").isChecked(), false);
-    assert.equal(await page.locator("#elapsed").textContent(), "0");
+    assert.ok(
+      Number(await page.locator("#elapsed").textContent()) >=
+        elapsedBeforeProposal,
+    );
+    assert.equal(
+      await page.locator("#verification-elapsed").textContent(),
+      "0",
+    );
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     assert.equal(
       await page.getByLabel("Square a8", { exact: true }).inputValue(),
@@ -339,14 +349,50 @@ test("offline review edits image-relative labels, exports versioned decisions an
     [45, 92, 137, 255].forEach((expected, index) =>
       assert.ok(Math.abs(perspectiveColor[index] - expected) <= 2),
     );
-    const sourceCropAlpha = await page.locator("#crop").evaluate((canvas) => {
-      const context = canvas.getContext("2d");
-      return [
-        context.getImageData(160, 20, 1, 1).data[3],
-        context.getImageData(160, 160, 1, 1).data[3],
-      ];
+    const rectified = page.locator("#rectified-board");
+    const rectifiedBox = await rectified.boundingBox();
+    assert.ok(rectifiedBox);
+    await rectified.click({
+      position: {
+        x: rectifiedBox.width * 0.7,
+        y: rectifiedBox.height * 0.2,
+      },
     });
-    assert.deepEqual(sourceCropAlpha, [0, 255]);
+    assert.match(
+      await rectified.getAttribute("aria-label"),
+      /Active square f7/,
+    );
+    assert.equal(
+      await page.locator(":focus").getAttribute("id"),
+      "rectified-board",
+    );
+    await page.keyboard.press("ArrowLeft");
+    assert.match(
+      await rectified.getAttribute("aria-label"),
+      /Active square e7/,
+    );
+    await rectified.click({ position: { x: 1, y: 1 } });
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowUp");
+    assert.match(
+      await rectified.getAttribute("aria-label"),
+      /Active square a8/,
+    );
+    await rectified.click({ position: { x: rectifiedBox.width * 0.5, y: 60 } });
+    await page.keyboard.press("Space");
+    assert.match(
+      await rectified.getAttribute("aria-label"),
+      /Active square f7/,
+    );
+    await page.keyboard.press("R");
+    assert.equal(
+      await page.getByLabel("Square f7", { exact: true }).inputValue(),
+      "R",
+    );
+    assert.match(
+      await rectified.getAttribute("aria-label"),
+      /Active square g7/,
+    );
     await page
       .getByRole("button", { name: "Use image edges", exact: true })
       .click();
@@ -429,5 +475,129 @@ test("offline review edits image-relative labels, exports versioned decisions an
   } finally {
     await browser.close();
     await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("new review requires an explicit scratch or proposal start", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ hasTouch: true });
+    const image = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 160;
+      return canvas.toDataURL("image/png");
+    });
+    const board = {
+      corners: [
+        [0, 0],
+        [160, 0],
+        [160, 160],
+        [0, 160],
+      ],
+      labels: ["K", ...Array(63).fill(".")],
+      orientation: "unknown",
+    };
+    const payload = {
+      schema: "chess-ocr-dataset-review/1",
+      sample_id: "scratch-first",
+      revision: 0,
+      image_sha256: "b".repeat(64),
+      image_data_url: image,
+      width: 160,
+      height: 160,
+      kind: "boards",
+      boards: [],
+      accepted: false,
+      proposals: [{ runId: "c".repeat(64), boards: [board] }],
+    };
+    await page.setContent(
+      template.replace(
+        "__PAYLOAD_BASE64__",
+        Buffer.from(JSON.stringify(payload)).toString("base64"),
+      ),
+    );
+    await page.locator("#app").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#labels select").count(), 0);
+    assert.equal(
+      await page.getByRole("button", { name: "Add board" }).isDisabled(),
+      true,
+    );
+    await page.getByRole("button", { name: "Apply proposal" }).tap();
+    assert.equal(
+      await page.getByLabel("Square a8", { exact: true }).inputValue(),
+      "K",
+    );
+
+    await page.setContent(
+      template.replace(
+        "__PAYLOAD_BASE64__",
+        Buffer.from(JSON.stringify({ ...payload, proposals: [] })).toString(
+          "base64",
+        ),
+      ),
+    );
+    await page.locator("#app").waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Start empty" }).tap();
+    await page.getByRole("button", { name: "Add board" }).tap();
+    assert.equal(await page.locator("#labels select").count(), 64);
+
+    const acceptedBoard = {
+      ...board,
+      labels: ["Q", ...Array(63).fill(".")],
+      orientation: "white-bottom",
+    };
+    await page.setContent(
+      template.replace(
+        "__PAYLOAD_BASE64__",
+        Buffer.from(
+          JSON.stringify({
+            ...payload,
+            accepted: true,
+            boards: [acceptedBoard],
+          }),
+        ).toString("base64"),
+      ),
+    );
+    await page.locator("#app").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#draft-start").isHidden(), true);
+    assert.equal(
+      await page.getByLabel("Square a8", { exact: true }).inputValue(),
+      "Q",
+    );
+
+    const v1Draft = {
+      kind: "boards",
+      boards: [acceptedBoard],
+      reviewer: "legacy-reviewer",
+      human: false,
+      complete: false,
+      elapsed_seconds: 17,
+      proposal_base: [],
+      proposal_run: null,
+      touched: { boards: [], corners: [], squares: [], corrections: [] },
+    };
+    await page.setContent(
+      template.replace(
+        "__PAYLOAD_BASE64__",
+        Buffer.from(
+          JSON.stringify({
+            ...payload,
+            connected: true,
+            proposals: [],
+            boards: [],
+            draft: v1Draft,
+          }),
+        ).toString("base64"),
+      ),
+    );
+    await page.locator("#app").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#elapsed").textContent(), "17");
+    assert.equal(await page.locator("#entry-elapsed").textContent(), "17");
+    assert.equal(
+      await page.getByLabel("Reviewer identity").inputValue(),
+      "legacy-reviewer",
+    );
+  } finally {
+    await browser.close();
   }
 });

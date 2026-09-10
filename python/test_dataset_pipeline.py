@@ -117,6 +117,7 @@ class PipelineTests(unittest.TestCase):
         data = self.review_data(sample)
         payload = p.review_payload(sample)
         self.assertEqual(payload["sample_id"], sample)
+        self.assertFalse(payload["accepted"])
         self.assertTrue(payload["image_data_url"].startswith("data:image/png;base64,"))
         self.assertEqual(self.submit(data)["state"], "accepted")
         data["elapsed_seconds"] = 61
@@ -125,6 +126,20 @@ class PipelineTests(unittest.TestCase):
         with p.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT accepted FROM samples").fetchone()[0], 1)
+
+    def test_private_intake_plan_hashes_without_names_or_admission(self):
+        inbox = p.local_path("inbox")
+        inbox.mkdir(parents=True, exist_ok=True)
+        p.atomic(inbox / "sensitive-title.pdf", b"%PDF-1.4\noriginal private test")
+        result = p.plan_private_intake()
+        self.assertEqual((result["state"], result["pdfs"], result["unadmitted"]),
+                         ("planned-only", 1, 1))
+        report_path = p.local_path("private-intake-plan.json")
+        report = p.read_json(report_path)
+        self.assertNotIn("sensitive-title", report_path.read_text())
+        self.assertEqual(report["records"][0]["training_permission"], "unknown")
+        self.assertFalse(report["automatic_admission"])
+        self.assertEqual(report_path.stat().st_mode & 0o777, 0o600)
 
     def test_source_extension_is_append_only_historic_and_idempotent(self):
         self.pdf_source()

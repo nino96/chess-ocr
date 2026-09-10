@@ -147,6 +147,62 @@ class ProposalTests(unittest.TestCase):
                         p.canonical(future), p.identity(future)))
         self.assertIn("future-localizer", {item["id"] for item in proposals.providers()["providers"]})
 
+    def test_v2_metrics_are_timed_and_corrections_are_derived(self):
+        board = {"corners": [[0,0],[160,0],[160,160],[0,160]],
+                 "labels": ["."]*64, "orientation": "white-bottom"}
+        final = {**board, "labels": ["K"] + ["."]*63}
+        timing = {"schema": "chess-ocr-review-timing/2", "total_active_seconds": 42,
+                  "geometry_active_seconds": 10, "entry_active_seconds": 20,
+                  "verification_active_seconds": 12, "mode": "assisted",
+                  "applied_reread": {"request_id": "a"*64,
+                                     "provider_id": "fenshot-rectified-labeler-v1"}}
+        metric = proposals.review_metrics({"boards": [final]},
+            {"proposal_base": [board], "proposal_run": None, "touched": {}}, 42, timing)
+        self.assertEqual(metric["schema"], "chess-ocr-review-metrics/2")
+        self.assertEqual(metric["proposal_to_final_corrections"], 1)
+        self.assertEqual(metric["verification_active_seconds"], 12)
+        self.assertEqual(metric["mode"], "assisted")
+        legacy = proposals.review_metrics({"boards": [final]},
+            {"proposal_base": [board], "proposal_run": None, "touched": {}}, 42)
+        self.assertEqual(legacy["schema"], "chess-ocr-review-metrics/1")
+        self.assertNotIn("total_active_seconds", legacy)
+
+    def test_classifier_diagnostic_uses_only_exact_public_train_and_prelaunch_blocks(self):
+        board = {"corners": [[0,0],[160,0],[160,160],[0,160]],
+                 "labels": ["."]*64, "orientation": "white-bottom"}
+        content = p.canonical({"kind": "boards", "complete_page": True, "boards": [board]})
+        with p.connect() as db:
+            db.execute("UPDATE samples SET revision=1,annotation=?,accepted=1 WHERE id=?",
+                       (content,self.train))
+            db.execute("INSERT INTO reviews(sample,revision,content,reviewer,human,seconds,decision,at) VALUES (?,?,?,?,?,?,?,?)",
+                       (self.train,1,content,"human",1,10,"correction",1))
+            source = json.loads(db.execute("SELECT body FROM sources WHERE id='train'").fetchone()[0])
+            source["private"] = False
+            db.execute("UPDATE sources SET body=? WHERE id='train'", (p.canonical(source),))
+        called = []
+        def execute(sample, board_index, corners, manifest, diagnostic_id, stop_path):
+            called.append(sample["id"])
+            labels = ["P"] + ["."]*63
+            probabilities = [[0,1] + [0]*11] + [[1] + [0]*12 for _ in range(63)]
+            return {"labels": labels, "probabilities": probabilities,
+                    "timings": {"totalMs": 2}}
+        result = proposals.classifier_diagnostic(execute=execute)
+        self.assertEqual(called, [self.train])
+        self.assertEqual((result["boards"],result["wrong_squares"]),(1,1))
+        with p.connect() as db:
+            self.assertEqual(db.execute("SELECT annotation FROM samples WHERE id=?",
+                                        (self.train,)).fetchone()[0], content)
+        report = p.read_json(p.REPO / result["report"])
+        self.assertFalse(report["qualification_used"])
+        self.assertFalse(report["development_used"])
+        self.assertEqual(report["diagnostic_code_sha256"], p.digest(proposals.__file__))
+        self.assertEqual(report["groups"][0]["wrong_squares"], 1)
+        blocker = proposals.classifier_prelaunch()
+        self.assertEqual(blocker["state"], "blocked")
+        self.assertFalse(blocker["launch_manifest_created"])
+        self.assertFalse(blocker["qualification_accessed"])
+        self.assertEqual(blocker["prelaunch_code_sha256"], p.digest(proposals.__file__))
+
     def test_missing_square_evidence_must_remain_uncertain(self):
         with p.connect() as db:
             provider_bodies = [json.loads(row[0]) for row in db.execute(

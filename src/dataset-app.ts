@@ -841,7 +841,8 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
   } else if (
     message.type === "submit" &&
     message.revision === current.revision &&
-    object(message.proposal)
+    object(message.proposal) &&
+    object(message.metrics)
   ) {
     if (busy) {
       note("Another action is running. Submit again when it finishes.");
@@ -857,7 +858,11 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
     void run(async () => {
       try {
         await flush();
-        const submission = { ...proposal, draft_version: draftVersion };
+        const submission = {
+          ...proposal,
+          draft_version: draftVersion,
+          review_metrics: message.metrics,
+        };
         try {
           await api("/api/review", submission);
         } catch (firstError) {
