@@ -32,8 +32,9 @@ class ProposalTests(unittest.TestCase):
         self.root_patch.stop()
         self.temp.cleanup()
 
-    def sample(self, source_id, split):
-        image = p.pillow().new("RGB", (160,160), "white")
+    def sample(self, source_id, split, group=None, color="white"):
+        group = group or source_id
+        image = p.pillow().new("RGB", (160,160), color)
         original = p.local_path(f"originals/{source_id}.png")
         original.parent.mkdir(parents=True, exist_ok=True)
         image.save(original)
@@ -44,7 +45,8 @@ class ProposalTests(unittest.TestCase):
                   "revision": "1", "attribution": "Original test", "edition": "1",
                   "selection_reason": "test", "pretrained_overlap": "unknown", "private": False,
                   "real": True, "lineage_reviewed": True,
-                  "lineage": {key: [source_id] for key in ("document","edition","artwork","parent")},
+                  "lineage": {"document": [source_id], "edition": [group],
+                              "artwork": [group], "parent": [source_id]},
                   "conditions": ["procedural-test"], "url": "https://example.invalid/test.png",
                   "rights": {"reviewer": "test", "evidence_url": "https://example.invalid/rights",
                              "license": "original-test", "exclusions": "none", "review_date": "2026-09-07",
@@ -59,6 +61,50 @@ class ProposalTests(unittest.TestCase):
             db.execute("INSERT INTO samples(id,source,page,image,sha,width,height,phash) VALUES (?,?,?,?,?,?,?,?)",
                        (f"{source_id}-1",source_id,1,f"pages/{source_id}-1.png",p.digest(page),160,160,"0"*16))
         return f"{source_id}-1"
+
+    def reference_samples(self):
+        return [self.sample(f"dev-{component}-{page}", "dev", f"component-{component}",
+                            (40 + component * 60, 30 + page * 40, 20 + component * 20 + page))
+                for component in range(3) for page in range(2)]
+
+    def accept_reference(self, samples, *, multiple=False):
+        for index, sample_id in enumerate(samples):
+            board = {"corners": [[0,0],[160,0],[160,160],[0,160]],
+                     "labels": ["."]*64, "orientation": "white-bottom"}
+            annotation = {"kind": "boards", "complete_page": True,
+                          "boards": [board, {**board, "orientation": "black-bottom"}]
+                          if multiple and index == 0 else [board]}
+            content = p.canonical(annotation)
+            with p.connect() as db:
+                db.execute("UPDATE samples SET revision=1,annotation=?,accepted=1 WHERE id=?",
+                           (content, sample_id))
+                db.execute("""INSERT INTO reviews(sample,revision,content,reviewer,human,seconds,decision,at)
+                            VALUES (?,?,?,?,?,?,?,?)""",
+                           (sample_id, 1, content, "human", 1, 20, "correction", 1))
+
+    def v2_manifest(self, provider_id="retained-v2-labeler"):
+        artifact = p.REPO / "node_modules/@scoriiu/fenshot/model/chess-tiles-v2.onnx"
+        manifest = {"schema": proposals.SCHEMA, "id": provider_id, "capability": "labels",
+                    "runtime": "chess-ocr-onnx-labeler-v1",
+                    "model": {"name": "test-v2", "version": "frozen", "sha256": p.digest(artifact)},
+                    "preprocessing": "nine-line-grid-refiner-v1/rgb768-bilinear/rgb96-imagenet-v1",
+                    "artifact": {"path": str(artifact.relative_to(p.REPO)), "sha256": p.digest(artifact)},
+                    "limits": {"max_pixels": 16000000, "max_dimension": 8192,
+                               "timeout_ms": 30000, "max_candidates": 16},
+                    "configuration": {"kind": "chess-ocr-onnx-labeler/1", "input": "images",
+                                      "output": "logits", "inputShape": ["squares",3,96,96],
+                                      "outputShape": ["squares",13],
+                                      "labels": ["empty","P","N","B","R","Q","K",
+                                                 "p","n","b","r","q","k"],
+                                      "refinement": {"id": "nine-line-grid-refiner-v1",
+                                          "implementationSha256": p.digest(p.REPO / "src/grid.ts"),
+                                          "regionExpansion": .12, "outputSize": 768,
+                                          "classifierTileSize": 96, "maxCandidates": 4}}}
+        with p.connect() as db:
+            db.execute("INSERT INTO provider_manifests VALUES (?,?,?,?,?,0)",
+                       (manifest["id"], manifest["capability"], manifest["runtime"],
+                        p.canonical(manifest), p.identity(manifest)))
+        return manifest
 
     def test_registry_is_capability_separated_and_hash_bound(self):
         registry = proposals.providers()
@@ -217,6 +263,138 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(result["state"], "complete", result)
         self.assertEqual(len(result["result"]["labels"]), 64)
         self.assertEqual(result["result"]["corners"], board["corners"])
+
+    def test_development_reference_freeze_is_exact_pristine_and_provider_isolated(self):
+        samples = self.reference_samples()
+        result = proposals.freeze_development_reference(samples)
+        self.assertEqual((result["state"], len(result["samples"]), len(result["review_links"])),
+                         ("frozen", 6, 6))
+        self.assertEqual(proposals.freeze_development_reference(list(reversed(samples)))["state"],
+                         "already-frozen")
+        with p.connect() as db:
+            _, gate, _ = proposals._load_reference_gate(db)
+            self.assertEqual([len(component["samples"]) for component in gate["components"]], [2,2,2])
+            eligible = proposals._selected_samples(db, "dev-pending", 20)
+        self.assertNotEqual(eligible, [])
+        self.assertTrue(all(item["id"] not in samples for item in eligible))
+        with self.assertRaisesRegex(p.Invalid, "reference-first"):
+            proposals.create_board_reread({"sample_id": samples[0], "revision": 0,
+                "image_sha256": p.digest(p.local_path(f"pages/{samples[0]}.png")),
+                "draft_version": 1, "board_index": 0,
+                "corners": [[0,0],[160,0],[160,160],[0,160]],
+                "labeler": "fenshot-rectified-labeler-v1"})
+        with p.connect() as db:
+            metadata = p.meta(db, proposals.REFERENCE_META)
+        p.atomic(p.local_path(metadata["path"]), b"{}\n")
+        with p.connect() as db:
+            self.assertIn("development-reference-integrity", p.validate(db)["errors"])
+
+    def test_development_reference_freeze_rejects_prior_proposals_corruption_and_lineage_leakage(self):
+        samples = self.reference_samples()
+        with self.assertRaisesRegex(p.Invalid, "excludes TRAIN and qualification"):
+            proposals.freeze_development_reference(samples[:5] + [self.qualification])
+        body = {"samples": [{"id": samples[0]}]}
+        with p.connect() as db:
+            db.execute("INSERT INTO proposal_runs VALUES (?,?,?,?,?,NULL)",
+                       ("a"*64, "failed", p.canonical(body), 0, 0))
+        with self.assertRaisesRegex(p.Invalid, "provider run"):
+            proposals.freeze_development_reference(samples)
+        with p.connect() as db:
+            db.execute("DELETE FROM proposal_runs")
+        p.atomic(p.local_path(f"pages/{samples[0]}.png"), b"corrupt")
+        with self.assertRaisesRegex(p.Invalid, "pristine and hash-valid"):
+            proposals.freeze_development_reference(samples)
+
+        # Restore the procedural page, then introduce a TRAIN source sharing a
+        # selected artwork component. The gate must reject the split edge.
+        p.atomic(p.local_path(f"pages/{samples[0]}.png"),
+                 p.local_path(f"originals/{samples[0].removesuffix('-1')}.png").read_bytes())
+        self.sample("leaking-train", "train", "component-0")
+        with self.assertRaisesRegex(p.Invalid, "crosses another split"):
+            proposals.freeze_development_reference(samples)
+
+    def test_development_reference_comparison_scores_all_boards_and_sets_default(self):
+        samples = self.reference_samples()
+        proposals.freeze_development_reference(samples)
+        self.accept_reference(samples, multiple=True)
+        candidate = self.v2_manifest()
+        seen = []
+
+        def execute(sample, board_index, corners, manifest, _comparison_id, _stop_path):
+            seen.append((sample["id"], board_index, corners, manifest["preprocessing"]))
+            labels = ["."] * 64
+            probabilities = [[1.0] + [0.0] * 12 for _ in range(64)]
+            if manifest["id"] == "fenshot-rectified-labeler-v1":
+                labels[0] = labels[1] = "P"
+                probabilities[0] = probabilities[1] = [0.01, 0.99] + [0.0] * 11
+            else:
+                labels[0] = "P"
+                probabilities[0] = [0.011, 0.989] + [0.0] * 11
+            return {"labels": labels, "probabilities": probabilities,
+                    "warnings": [], "timings": {"totalMs": 1}}
+
+        result = proposals.compare_development_reference(candidate["id"], execute=execute)
+        self.assertEqual(result["winner"], candidate["id"])
+        self.assertEqual(len(seen), 14)
+        self.assertTrue(all(item[2] == [[0,0],[160,0],[160,160],[0,160]] for item in seen))
+        self.assertEqual({item[3] for item in seen}, {
+            "four-corner-rgba768-bilinear/fenshot-gray32-v1",
+            "nine-line-grid-refiner-v1/rgb768-bilinear/rgb96-imagenet-v1",
+        })
+        self.assertEqual(result["metrics"]["fenshot-rectified-labeler-v1"], {
+            "mismatched_squares": 14, "confidently_wrong_squares_at_0_99": 14, "boards": 7})
+        self.assertEqual(result["metrics"][candidate["id"]], {
+            "mismatched_squares": 7, "confidently_wrong_squares_at_0_99": 0, "boards": 7})
+        self.assertEqual(proposals.providers()["defaults"]["board_reread"], candidate["id"])
+        self.assertEqual(proposals.compare_development_reference(candidate["id"], execute=execute)["state"],
+                         "already-complete")
+        self.assertEqual(len(seen), 14)
+        with p.connect() as db:
+            db.execute("UPDATE samples SET revision=2 WHERE id=?", (samples[0],))
+        self.assertEqual(proposals.providers()["defaults"]["board_reread"],
+                         "fenshot-rectified-labeler-v1")
+
+    def test_development_reference_exact_tie_chooses_fenshot(self):
+        samples = self.reference_samples()
+        proposals.freeze_development_reference(samples)
+        self.accept_reference(samples)
+        candidate = self.v2_manifest()
+
+        def tied(*_args):
+            return {"labels": ["."] * 64, "probabilities": [[1.0] + [0.0] * 12] * 64,
+                    "warnings": [], "timings": {"totalMs": 1}}
+
+        result = proposals.compare_development_reference(candidate["id"], execute=tied)
+        self.assertEqual(result["winner"], "fenshot-rectified-labeler-v1")
+        self.assertEqual(proposals.providers()["defaults"]["board_reread"],
+                         "fenshot-rectified-labeler-v1")
+
+    def test_development_reference_failures_are_recorded_and_need_repair_acknowledgement(self):
+        samples = self.reference_samples()
+        proposals.freeze_development_reference(samples)
+        self.accept_reference(samples)
+        candidate = self.v2_manifest()
+
+        def fail(message):
+            def execute(*_args):
+                raise p.Invalid(message)
+            return execute
+
+        with self.assertRaisesRegex(p.Invalid, "provider failed"):
+            proposals.compare_development_reference(candidate["id"], execute=fail("provider failed"))
+        self.assertEqual(proposals.development_reference_status()["comparisons"][0]["state"], "failed")
+        with self.assertRaisesRegex(p.Invalid, "--after-repair"):
+            proposals.compare_development_reference(candidate["id"], execute=fail("cancelled"))
+        with self.assertRaisesRegex(p.Invalid, "cancelled"):
+            proposals.compare_development_reference(candidate["id"], after_repair=True,
+                                                     execute=fail("comparison cancelled"))
+        self.assertEqual(proposals.development_reference_status()["comparisons"][0]["state"], "cancelled")
+        with self.assertRaisesRegex(p.Invalid, "timeout"):
+            proposals.compare_development_reference(candidate["id"], after_repair=True,
+                                                     execute=fail("provider timeout"))
+        status = proposals.development_reference_status()
+        self.assertEqual(status["comparisons"][0]["state"], "timeout")
+        self.assertIsNone(status["default"])
 
     def test_stale_heartbeat_run_is_explicitly_resumable(self):
         with patch.object(proposals, "_launch", side_effect=lambda run: {"state": "starting", "run_id": run}):

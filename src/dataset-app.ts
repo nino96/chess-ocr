@@ -71,6 +71,9 @@ let duplicateLoad = 0;
 let rereadProviders: Array<{ id: string; label: string }> = [];
 let rereadDefault = "";
 let activeReread: { requestId: string; session: number } | undefined;
+const requestedSample = new URLSearchParams(location.search).get("sample");
+if (requestedSample !== null && !/^[a-zA-Z0-9_-]{1,80}$/.test(requestedSample))
+  throw new Error("Invalid fixed review link");
 const note = (message: string) => {
   el("message").textContent = message;
 };
@@ -1197,7 +1200,16 @@ el("reset-confirm").addEventListener("click", () => {
     );
   });
 });
-void run(refresh);
+void run(async () => {
+  await refresh();
+  if (requestedSample) {
+    const page = data?.pages.find(
+      (candidate) => candidate.id === requestedSample,
+    );
+    if (!page) throw new Error("The fixed review page is unavailable.");
+    await openPage(page);
+  }
+});
 el("refresh-archives").addEventListener("click", () => {
   void run(refreshArchives);
 });

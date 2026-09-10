@@ -111,6 +111,17 @@ finally:
     });
     await page.goto(origin);
     await page.locator(".page-card").first().waitFor();
+    const fixedLink = await context.newPage();
+    await fixedLink.goto(`${origin}/?sample=second-1`);
+    await fixedLink
+      .frameLocator("#editor")
+      .locator("#app")
+      .waitFor({ state: "visible" });
+    assert.match(
+      await fixedLink.locator("#editing").textContent(),
+      /Document 2 · page 1/,
+    );
+    await fixedLink.close();
     assert.equal(await page.locator(".page-card").count(), 3);
     await page.locator("#duplicate-workspace").waitFor({ state: "visible" });
     await page.getByText("Pair 1 of 2", { exact: true }).waitFor();
@@ -333,6 +344,9 @@ finally:
     await editor
       .getByLabel("Reviewer identity", { exact: true })
       .fill("owner-test");
+    await editor
+      .getByLabel("Orientation", { exact: true })
+      .selectOption("white-bottom");
     await editor.getByLabel("I am a human reviewer", { exact: true }).check();
     await page.getByText("Draft saved on GX10", { exact: true }).waitFor();
     await page.reload();

@@ -92,6 +92,12 @@ about 100 reviewed boards in each where available. Those exploratory counts are
 not qualification guarantees. Missing independence is not solved by more pages.
 Begin substantive #3 training on the accepted tranche while collection continues.
 
+The current private DEV intake begins with the fixed six-page reference-first gate
+in [the reviewed decision](docs/decisions/2026-09-10-private-dev-reference-gate.md):
+two provider-free human references from each of three components select only the
+local exact-grid annotation helper. This small gate neither replaces the larger
+development membership nor promotes a recognition model.
+
 Retain the larger reference target: 1,200 train / 240 development / 240 frozen
 qualification / 120 clean regression. Any amendment must be explicit, prospective
 and justified; do not quietly change gates after exposure. Labels for a reserved

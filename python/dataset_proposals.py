@@ -32,6 +32,16 @@ RUN_SECONDS = 2 * 60 * 60
 STOP = "proposal-stop"
 REREAD_SCHEMA = "chess-ocr-board-reread/1"
 REREAD_SECONDS = 45
+REFERENCE_SCHEMA = "chess-ocr-development-reference-gate/1"
+COMPARISON_SCHEMA = "chess-ocr-development-reference-comparison/1"
+REFERENCE_META = "development_reference_gate"
+REFERENCE_DEFAULT_META = "development_reference_default"
+REFERENCE_STOP = "proposals/development-reference-stop"
+REFERENCE_SAMPLES = 6
+REFERENCE_COMPONENTS = 3
+REFERENCE_MAX_BOARDS = 64
+REFERENCE_RUN_SECONDS = 2 * 60 * 60
+CONFIDENT_WRONG_THRESHOLD = 0.99
 SUPPORTED_RUNTIMES = {
     "fenshot-localizer-v1": "localization",
     "fenshot-labeler-v1": "labels",
@@ -78,6 +88,9 @@ def _provider_tables(db):
         CREATE TABLE IF NOT EXISTS review_metrics(
           review_id INTEGER PRIMARY KEY, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS board_rereads(
+          id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL,
+          result TEXT, created REAL NOT NULL, heartbeat REAL NOT NULL, error TEXT);
+        CREATE TABLE IF NOT EXISTS development_reference_comparisons(
           id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL,
           result TEXT, created REAL NOT NULL, heartbeat REAL NOT NULL, error TEXT);
     """)
@@ -279,6 +292,194 @@ def register_manifest(path):
     return {"state": "registered", "id": manifest["id"], "sha256": sha}
 
 
+def _table_exists(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _source_components(sources):
+    components = []
+    for source_id, source in sorted(sources.items()):
+        edges = p.lineage(source) | {("original", source["sha256"])}
+        merged = [component for component in components if component["edges"] & edges]
+        components = [component for component in components if not component["edges"] & edges]
+        components.append({"edges": edges.union(*(component["edges"] for component in merged)),
+                           "sources": {source_id}.union(*(component["sources"] for component in merged))})
+    return components
+
+
+def _reference_sample_ids(db):
+    row = db.execute("SELECT value FROM meta WHERE key=?", (REFERENCE_META,)).fetchone()
+    if row is None:
+        return set()
+    _, manifest, _ = _load_reference_gate(db)
+    return {sample["sample_id"] for sample in manifest["samples"]}
+
+
+def _load_reference_gate(db, *, verify_files=True):
+    row = db.execute("SELECT value FROM meta WHERE key=?", (REFERENCE_META,)).fetchone()
+    p.require(row is not None, "freeze the six-page development reference gate first")
+    metadata = json.loads(row[0])
+    p.require(isinstance(metadata, dict) and set(metadata) == {"id", "path", "file_sha256"},
+              "invalid development reference gate metadata")
+    p.sha256(metadata["id"])
+    p.sha256(metadata["file_sha256"])
+    path = p.local_path(metadata["path"])
+    p.require(path.parent == p.local_path("evaluation") and path.is_file() and not path.is_symlink(),
+              "development reference gate file unavailable")
+    manifest = p.read_json(path)
+    p.require(p.digest(path) == metadata["file_sha256"] and p.identity(manifest) == metadata["id"],
+              "development reference gate changed")
+    p.require(isinstance(manifest, dict) and set(manifest) == {
+              "schema", "samples", "components", "source_record_sha256", "selection",
+              "provider_execution", "qualification"} and manifest["schema"] == REFERENCE_SCHEMA
+              and manifest["selection"] == "reference-first-before-provider-execution"
+              and manifest["provider_execution"] == "forbidden-before-human-acceptance"
+              and manifest["qualification"] == "excluded",
+              "invalid development reference gate")
+    records = manifest["samples"]
+    p.require(isinstance(records, list) and len(records) == REFERENCE_SAMPLES
+              and len({record.get("sample_id") for record in records}) == REFERENCE_SAMPLES,
+              "development reference gate needs exactly six pages")
+    sample_ids = [record["sample_id"] for record in records]
+    for sample_id in sample_ids:
+        p.token(sample_id)
+    placeholders = ",".join("?" for _ in sample_ids)
+    rows = {row["id"]: row for row in db.execute(
+        f"""SELECT s.*,o.body AS source_body,o.sha AS source_record_sha
+            FROM samples s JOIN sources o ON o.id=s.source
+            WHERE s.id IN ({placeholders}) AND s.source NOT IN (SELECT source FROM exclusions)""",
+        sample_ids)}
+    p.require(set(rows) == set(sample_ids), "development reference page missing or excluded")
+    sources = {}
+    for record in records:
+        p.require(isinstance(record, dict) and set(record) == {
+                  "sample_id", "source_id", "page", "image_sha256", "width", "height",
+                  "frozen_revision"}, "invalid development reference page")
+        row = rows[record["sample_id"]]
+        source = json.loads(row["source_body"])
+        p.require(source["split"] == "dev" and row["source"] == record["source_id"]
+                  and row["page"] == record["page"] and row["sha"] == record["image_sha256"]
+                  and row["width"] == record["width"] and row["height"] == record["height"]
+                  and record["frozen_revision"] == 0,
+                  "development reference membership changed")
+        if verify_files:
+            image_path = p.local_path(row["image"])
+            p.require(image_path.is_file() and not image_path.is_symlink()
+                      and p.digest(image_path) == row["sha"],
+                      "development reference page hash changed")
+        sources[row["source"]] = source
+    p.require(manifest["source_record_sha256"] == {
+              source_id: p.identity(source) for source_id, source in sorted(sources.items())},
+              "development reference source record changed")
+    components = _source_components(sources)
+    component_records = sorted([
+        {"id": p.identity({"sources": sorted(component["sources"]),
+                            "edges": sorted([list(edge) for edge in component["edges"]])}),
+         "sources": sorted(component["sources"]),
+         "samples": sorted(record["sample_id"] for record in records
+                           if record["source_id"] in component["sources"])}
+        for component in components], key=lambda component: component["id"])
+    p.require(len(component_records) == REFERENCE_COMPONENTS
+              and all(len(component["samples"]) == 2 for component in component_records)
+              and component_records == manifest["components"],
+              "development reference gate needs two pages from each of three components")
+    active_sources = {row["id"]: json.loads(row["body"]) for row in db.execute(
+        "SELECT id,body FROM sources WHERE id NOT IN (SELECT source FROM exclusions)")}
+    selected_edges = set().union(*(component["edges"] for component in components))
+    for source_id, source in active_sources.items():
+        if source_id not in sources and source["split"] != "dev":
+            p.require(not (selected_edges & p.lineage(source)
+                          or source["sha256"] in {item["sha256"] for item in sources.values()}),
+                      "development reference lineage crosses another split")
+    return metadata, manifest, rows
+
+
+def freeze_development_reference(sample_ids):
+    p.require(isinstance(sample_ids, list) and len(sample_ids) == REFERENCE_SAMPLES
+              and len(set(sample_ids)) == REFERENCE_SAMPLES,
+              "select exactly six distinct development pages")
+    for sample_id in sample_ids:
+        p.token(sample_id)
+    with p.writer(), p.connect() as db:
+        _provider_tables(db)
+        existing = db.execute("SELECT 1 FROM meta WHERE key=?", (REFERENCE_META,)).fetchone()
+        if existing:
+            metadata, manifest, _ = _load_reference_gate(db)
+            p.require(set(sample_ids) == {sample["sample_id"] for sample in manifest["samples"]},
+                      "development reference membership is already frozen")
+            return {"state": "already-frozen", "id": metadata["id"],
+                    "samples": [sample["sample_id"] for sample in manifest["samples"]],
+                    "review_links": ["/?sample=" + sample["sample_id"] for sample in manifest["samples"]]}
+        placeholders = ",".join("?" for _ in sample_ids)
+        rows = {row["id"]: row for row in db.execute(
+            f"""SELECT s.*,o.body AS source_body,o.sha AS source_record_sha
+                FROM samples s JOIN sources o ON o.id=s.source
+                WHERE s.id IN ({placeholders}) AND s.source NOT IN (SELECT source FROM exclusions)""",
+            sample_ids)}
+        p.require(set(rows) == set(sample_ids), "unknown or excluded development reference page")
+        p.require(all(json.loads(row["source_body"])["split"] == "dev" for row in rows.values()),
+                  "development reference gate excludes TRAIN and qualification")
+        p.require(all(row["revision"] == 0 and not row["accepted"] and row["annotation"] is None
+                      and p.digest(p.local_path(row["image"])) == row["sha"] for row in rows.values()),
+                  "development reference pages must be pristine and hash-valid")
+        p.require(not db.execute(f"SELECT 1 FROM reviews WHERE sample IN ({placeholders})", sample_ids).fetchone(),
+                  "development reference pages already have review history")
+        if _table_exists(db, "web_drafts"):
+            p.require(not db.execute(f"SELECT 1 FROM web_drafts WHERE sample IN ({placeholders})", sample_ids).fetchone(),
+                      "development reference pages already have drafts")
+        p.require(not db.execute(f"SELECT 1 FROM proposal_results WHERE sample IN ({placeholders})", sample_ids).fetchone(),
+                  "development reference pages already have provider results")
+        p.require(not any(set(sample_ids) & {sample["id"] for sample in json.loads(run[0]).get("samples", [])}
+                          for run in db.execute("SELECT body FROM proposal_runs")),
+                  "development reference pages were included in a provider run")
+        p.require(not any(json.loads(row[0]).get("sample_id") in set(sample_ids)
+                          for row in db.execute("SELECT body FROM board_rereads")),
+                  "development reference pages already have board re-read evidence")
+        sources = {row["source"]: json.loads(row["source_body"]) for row in rows.values()}
+        components = _source_components(sources)
+        component_records = sorted([
+            {"id": p.identity({"sources": sorted(component["sources"]),
+                                "edges": sorted([list(edge) for edge in component["edges"]])}),
+             "sources": sorted(component["sources"]),
+             "samples": sorted(sample_id for sample_id, row in rows.items()
+                               if row["source"] in component["sources"])}
+            for component in components], key=lambda component: component["id"])
+        p.require(len(component_records) == REFERENCE_COMPONENTS
+                  and all(len(component["samples"]) == 2 for component in component_records),
+                  "development reference gate needs two pages from each of three components")
+        selected_edges = set().union(*(component["edges"] for component in components))
+        selected_hashes = {source["sha256"] for source in sources.values()}
+        for source_id, source_body in db.execute(
+                "SELECT id,body FROM sources WHERE id NOT IN (SELECT source FROM exclusions)"):
+            if source_id in sources:
+                continue
+            source = json.loads(source_body)
+            if source["split"] != "dev":
+                p.require(not (selected_edges & p.lineage(source) or source["sha256"] in selected_hashes),
+                          "development reference lineage crosses another split")
+        records = [{"sample_id": sample_id, "source_id": rows[sample_id]["source"],
+                    "page": rows[sample_id]["page"], "image_sha256": rows[sample_id]["sha"],
+                    "width": rows[sample_id]["width"], "height": rows[sample_id]["height"],
+                    "frozen_revision": rows[sample_id]["revision"]}
+                   for sample_id in sorted(sample_ids)]
+        manifest = {"schema": REFERENCE_SCHEMA, "samples": records,
+                    "components": component_records,
+                    "source_record_sha256": {source_id: p.identity(source)
+                                             for source_id, source in sorted(sources.items())},
+                    "selection": "reference-first-before-provider-execution",
+                    "provider_execution": "forbidden-before-human-acceptance",
+                    "qualification": "excluded"}
+        gate_id = p.identity(manifest)
+        path = p.local_path(f"evaluation/development-reference-{gate_id}.json")
+        p.write_json(path, manifest)
+        metadata = {"id": gate_id, "path": str(path.relative_to(p.ROOT)),
+                    "file_sha256": p.digest(path)}
+        p.set_meta(db, REFERENCE_META, metadata)
+    return {"state": "frozen", "id": gate_id,
+            "samples": [record["sample_id"] for record in records],
+            "review_links": ["/?sample=" + record["sample_id"] for record in records]}
+
+
 def providers():
     grid_sha = p.digest(p.REPO / "src/grid.ts")
     with p.connect() as db:
@@ -296,9 +497,317 @@ def providers():
                            "runtime": row["runtime"], "manifest_sha256": row["sha"],
                            "model": body["model"], "preprocessing": body["preprocessing"],
                            "limits": body["limits"]})
+        default = "fenshot-rectified-labeler-v1"
+        selected = db.execute("SELECT value FROM meta WHERE key=?", (REFERENCE_DEFAULT_META,)).fetchone()
+        if selected:
+            try:
+                record = json.loads(selected[0])
+                report_path = p.local_path(record["path"])
+                report = p.read_json(report_path)
+                _, gate, _ = _load_reference_gate(db, verify_files=False)
+                current_truth = _reference_truth(db, gate, check_provider_history=False)[0]
+                available = {provider["id"] for provider in values if provider["capability"] == "labels"}
+                if (set(record) == {"comparison_id", "path", "file_sha256", "gate_id",
+                                    "truth_sha256", "winner"}
+                        and report_path.parent == p.local_path("evaluation")
+                        and p.digest(report_path) == record["file_sha256"]
+                        and report.get("schema") == COMPARISON_SCHEMA
+                        and report.get("comparison_id") == record["comparison_id"]
+                        and record["gate_id"] == p.identity(gate)
+                        and record["truth_sha256"] == p.identity(current_truth)
+                        and record["winner"] == report.get("winner")
+                        and record["winner"] in available):
+                    default = record["winner"]
+            except (p.Invalid, KeyError, TypeError, ValueError, json.JSONDecodeError, OSError):
+                pass
     return {"schema": "chess-ocr-provider-registry/1", "providers": values,
             "defaults": {"localization": "fenshot-localizer-v1", "labels": "fenshot-labeler-v1",
-                         "board_reread": "fenshot-rectified-labeler-v1"}}
+                         "board_reread": default}}
+
+
+def _reference_provider_history(db, sample_ids):
+    selected = set(sample_ids)
+    if db.execute("SELECT 1 FROM proposal_results WHERE sample IN (%s)" %
+                  ",".join("?" for _ in selected), tuple(selected)).fetchone():
+        return True
+    for row in db.execute("SELECT body FROM proposal_runs"):
+        if selected & {sample.get("id") for sample in json.loads(row[0]).get("samples", [])}:
+            return True
+    for row in db.execute("SELECT body FROM board_rereads"):
+        if json.loads(row[0]).get("sample_id") in selected:
+            return True
+    if _table_exists(db, "web_drafts"):
+        for row in db.execute("SELECT sample,body FROM web_drafts WHERE sample IN (%s)" %
+                              ",".join("?" for _ in selected), tuple(selected)):
+            draft = json.loads(row["body"])
+            if draft.get("proposal_run") is not None or draft.get("proposal_base"):
+                return True
+            if any(str(item).startswith(("reread:", "replace:", "add-proposal:"))
+                   for item in draft.get("touched", {}).get("boards", [])):
+                return True
+    return False
+
+
+def _reference_truth(db, gate, *, check_provider_history=True):
+    sample_ids = [record["sample_id"] for record in gate["samples"]]
+    placeholders = ",".join("?" for _ in sample_ids)
+    rows = {row["id"]: row for row in db.execute(
+        f"SELECT * FROM samples WHERE id IN ({placeholders}) ORDER BY id", sample_ids)}
+    p.require(set(rows) == set(sample_ids), "development reference truth is incomplete")
+    if check_provider_history:
+        p.require(not _reference_provider_history(db, sample_ids),
+                  "development reference pages contain prior provider evidence")
+    records = []
+    board_count = 0
+    for frozen in gate["samples"]:
+        sample = rows[frozen["sample_id"]]
+        p.require(sample["accepted"] and sample["annotation"],
+                  "every frozen development reference page needs accepted human truth")
+        annotation = p.annotation_validate(json.loads(sample["annotation"]),
+                                           sample["width"], sample["height"])
+        p.require(annotation["kind"] == "boards" and annotation["boards"],
+                  "every frozen development reference page must contain a complete board")
+        reviews = [dict(row) for row in db.execute(
+            """SELECT revision,content,reviewer,human,seconds,decision,at
+               FROM reviews WHERE sample=? ORDER BY id""", (sample["id"],))]
+        p.require(any(review["human"] and review["revision"] == sample["revision"]
+                      and review["content"] == sample["annotation"] for review in reviews),
+                  "development reference human review history is missing")
+        board_count += len(annotation["boards"])
+        records.append({"sample_id": sample["id"], "source_id": sample["source"],
+                        "image_sha256": sample["sha"], "revision": sample["revision"],
+                        "annotation_sha256": p.identity(annotation),
+                        "review_history_sha256": p.identity(reviews),
+                        "boards": annotation["boards"]})
+    p.require(REFERENCE_SAMPLES <= board_count <= REFERENCE_MAX_BOARDS,
+              "development reference board count exceeds comparison bound")
+    return {"gate_id": p.identity(gate), "samples": records}, rows, board_count
+
+
+def _score_reference(labels, result):
+    p.require(isinstance(labels, list) and len(labels) == 64,
+              "invalid development reference labels")
+    mismatches = [index for index, (expected, actual) in enumerate(zip(labels, result["labels"]))
+                  if expected != actual]
+    confidently_wrong = sum(
+        result["probabilities"][index] is not None
+        and max(result["probabilities"][index]) >= CONFIDENT_WRONG_THRESHOLD
+        for index in mismatches)
+    return {"mismatched_squares": len(mismatches),
+            "confidently_wrong_squares_at_0_99": confidently_wrong,
+            "mismatch_indices": mismatches}
+
+
+def _execute_reference_labeler(sample, board_index, corners, manifest, comparison_id, stop_path):
+    p.require(not stop_path.exists(), "development reference comparison cancelled")
+    page = p.local_path(sample["image"])
+    p.require(page.is_file() and not page.is_symlink() and p.digest(page) == sample["sha"],
+              "development reference page hash changed")
+    image = p.load_image(page).convert("RGBA")
+    provider_id = manifest["id"]
+    staging = p.local_path(
+        f"proposals/staging/development-reference/{comparison_id}/{sample['id']}-{board_index}-{provider_id}")
+    staging.mkdir(parents=True, exist_ok=True)
+    for path in staging.iterdir():
+        p.require(path.is_file() and not path.is_symlink(), "unsafe development comparison staging")
+        path.unlink()
+    raw = staging / "image.rgba"
+    p.atomic(raw, image.tobytes())
+    body = {"schema": REREAD_SCHEMA, "sample_id": sample["id"],
+            "revision": sample["revision"], "image_sha256": sample["sha"],
+            "draft_version": 1, "board_index": board_index, "corners": corners,
+            "labeler": {"id": provider_id, "sha256": p.identity(manifest),
+                        "manifest": manifest}}
+    request_id = p.identity(body)
+    request = {"schema": "chess-ocr-board-reread-request/1", "mode": "board-reread",
+               "request_id": request_id, "sample_id": sample["id"],
+               "revision": sample["revision"], "image_sha256": sample["sha"],
+               "draft_version": 1, "board_index": board_index,
+               "corners": [{"x": point[0], "y": point[1]} for point in corners],
+               "width": image.width, "height": image.height, "rgba_path": str(raw),
+               "config_sha256": p.identity({"labeler": manifest}), "labeler": manifest}
+    request_path, output = staging / "request.json", staging / "result.json"
+    p.write_json(request_path, request)
+    testing = os.environ.get("CHESS_OCR_TESTING") == "1"
+    def limits():
+        cpu = min(REREAD_SECONDS, max(1, manifest["limits"]["timeout_ms"] // 1000 + 5))
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+        resource.setrlimit(resource.RLIMIT_AS, (8 * 1024**3, 8 * 1024**3))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
+    process = subprocess.Popen(["node", "--experimental-strip-types", "scripts/proposal-runner.ts",
+                                str(request_path), str(output)], cwd=p.REPO,
+                               start_new_session=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE if testing else subprocess.DEVNULL,
+                               preexec_fn=limits)
+    started = time.monotonic()
+    reason = None
+    timeout = min(REREAD_SECONDS, manifest["limits"]["timeout_ms"] / 1000)
+    while process.poll() is None:
+        if stop_path.exists() or time.monotonic() - started > timeout:
+            reason = ("development reference comparison cancelled" if stop_path.exists()
+                      else "development reference comparison provider timeout")
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            break
+        time.sleep(.05)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    diagnostic = (process.stderr.read().decode(errors="replace")[:2000]
+                  if testing and process.stderr else "")
+    if process.stderr:
+        process.stderr.close()
+    p.require(process.returncode == 0 and output.is_file(),
+              reason or diagnostic or "development reference comparison provider failed")
+    return validate_reread_result(p.read_json(output), body, image.width, image.height)
+
+
+def compare_development_reference(candidate_id, *, after_repair=False, execute=None):
+    p.token(candidate_id)
+    execute = execute or _execute_reference_labeler
+    stop_path = p.local_path(REFERENCE_STOP)
+    with p.writer(), p.connect() as db:
+        _provider_tables(db)
+        gate_metadata, gate, _ = _load_reference_gate(db)
+        truth, rows, board_count = _reference_truth(db, gate)
+        providers_by_id = {row["id"]: row for row in db.execute(
+            "SELECT * FROM provider_manifests WHERE capability='labels'")}
+        fenshot_id = "fenshot-rectified-labeler-v1"
+        p.require(candidate_id != fenshot_id and candidate_id in providers_by_id,
+                  "select the retained v2 exact-rectification labeler")
+        provider_rows = [providers_by_id[fenshot_id], providers_by_id[candidate_id]]
+        manifests = [validate_manifest(json.loads(row["body"]), allow_builtin=True)
+                     for row in provider_rows]
+        p.require(manifests[1]["runtime"] == "chess-ocr-onnx-labeler-v1",
+                  "comparison candidate must use the retained exact v2 labeler adapter")
+        p.require(manifests[1]["configuration"]["refinement"]["implementationSha256"] ==
+                  p.digest(p.REPO / "src/grid.ts"), "candidate refiner identity changed")
+        p.require(all(row["width"] <= manifest["limits"]["max_dimension"]
+                      and row["height"] <= manifest["limits"]["max_dimension"]
+                      and row["width"] * row["height"] <= manifest["limits"]["max_pixels"]
+                      for row in rows.values() for manifest in manifests),
+                  "development reference page exceeds provider raster limits")
+        body = {"schema": COMPARISON_SCHEMA, "gate_id": gate_metadata["id"],
+                "truth_sha256": p.identity(truth),
+                "providers": [{"id": row["id"], "manifest_sha256": row["sha"]}
+                              for row in provider_rows],
+                "limits": {"pages": REFERENCE_SAMPLES, "boards": board_count,
+                           "provider_attempt_seconds": REREAD_SECONDS,
+                           "total_seconds": REFERENCE_RUN_SECONDS},
+                "selection": ["fewer-mismatched-squares",
+                              "fewer-confidently-wrong-squares-at-0.99",
+                              "fenshot-on-exact-tie"]}
+        comparison_id = p.identity(body)
+        prior = db.execute("SELECT state,result FROM development_reference_comparisons WHERE id=?",
+                           (comparison_id,)).fetchone()
+        if prior and prior["state"] == "complete" and prior["result"]:
+            saved = json.loads(prior["result"])
+            return {"schema": COMPARISON_SCHEMA, "state": "already-complete",
+                    "comparison_id": comparison_id, "winner": saved["winner"],
+                    "report": saved["path"]}
+        p.require(prior is None or after_repair,
+                  "comparison already stopped or failed; diagnose it before --after-repair")
+        reserved = board_count * len(manifests) * REREAD_SECONDS
+        p.require(reserved <= REFERENCE_RUN_SECONDS, "development comparison exceeds two-hour ceiling")
+        p.require(p.cumulative_accounting(db)["reserved_compute_seconds"] + reserved <=
+                  p.meta(db, "budget")["cpu_seconds"],
+                  "development comparison compute reservation exceeds dataset budget")
+        now = time.time()
+        db.execute("""INSERT OR REPLACE INTO development_reference_comparisons
+                   VALUES (?,?,?,NULL,COALESCE((SELECT created FROM development_reference_comparisons WHERE id=?),?),?,NULL)""",
+                   (comparison_id, "running", p.canonical(body), comparison_id, now, now))
+        db.execute("INSERT INTO reservations(job,bytes,seconds,at) VALUES (0,0,?,?)",
+                   (reserved, now))
+        stop_path.unlink(missing_ok=True)
+    metrics = {manifest["id"]: {"mismatched_squares": 0,
+                                "confidently_wrong_squares_at_0_99": 0,
+                                "boards": 0} for manifest in manifests}
+    evidence = []
+    started = time.monotonic()
+    try:
+        for truth_sample in truth["samples"]:
+            sample = rows[truth_sample["sample_id"]]
+            for board_index, board in enumerate(truth_sample["boards"]):
+                board_results = []
+                for manifest in manifests:
+                    p.require(time.monotonic() - started <= REFERENCE_RUN_SECONDS,
+                              "development reference comparison total timeout")
+                    result = execute(sample, board_index, board["corners"], manifest,
+                                     comparison_id, stop_path)
+                    score = _score_reference(board["labels"], result)
+                    metric = metrics[manifest["id"]]
+                    metric["mismatched_squares"] += score["mismatched_squares"]
+                    metric["confidently_wrong_squares_at_0_99"] += score[
+                        "confidently_wrong_squares_at_0_99"]
+                    metric["boards"] += 1
+                    board_results.append({"provider": manifest["id"], "labels": result["labels"],
+                                          "probabilities": result["probabilities"],
+                                          "warnings": result["warnings"], "timings": result["timings"],
+                                          **score})
+                evidence.append({"sample_id": sample["id"], "revision": sample["revision"],
+                                 "image_sha256": sample["sha"], "board_index": board_index,
+                                 "corners": board["corners"], "reference_labels": board["labels"],
+                                 "results": board_results})
+        fenshot_metric, candidate_metric = metrics[fenshot_id], metrics[candidate_id]
+        winner = (candidate_id if (candidate_metric["mismatched_squares"],
+                                   candidate_metric["confidently_wrong_squares_at_0_99"])
+                                  < (fenshot_metric["mismatched_squares"],
+                                     fenshot_metric["confidently_wrong_squares_at_0_99"])
+                  else fenshot_id)
+        report = {"schema": COMPARISON_SCHEMA, "comparison_id": comparison_id,
+                  "gate_id": gate_metadata["id"], "truth_sha256": p.identity(truth),
+                  "providers": manifests, "metrics": metrics, "winner": winner,
+                  "selection": body["selection"], "confidence_threshold": CONFIDENT_WRONG_THRESHOLD,
+                  "evidence": evidence, "annotation_assistance_only": True,
+                  "model_promotion": False, "qualification_used": False}
+        with p.writer(), p.connect() as db:
+            current_metadata, current_gate, _ = _load_reference_gate(db)
+            current_truth = _reference_truth(db, current_gate)[0]
+            p.require(current_metadata["id"] == gate_metadata["id"]
+                      and p.identity(current_truth) == p.identity(truth),
+                      "development reference truth changed during comparison")
+            path = p.local_path(f"evaluation/development-reference-comparison-{comparison_id}.json")
+            p.write_json(path, report)
+            saved = {"comparison_id": comparison_id, "path": str(path.relative_to(p.ROOT)),
+                     "file_sha256": p.digest(path), "gate_id": gate_metadata["id"],
+                     "truth_sha256": p.identity(truth), "winner": winner}
+            p.set_meta(db, REFERENCE_DEFAULT_META, saved)
+            db.execute("""UPDATE development_reference_comparisons
+                       SET state='complete',result=?,heartbeat=?,error=NULL WHERE id=?""",
+                       (p.canonical(saved), time.time(), comparison_id))
+        return {"schema": COMPARISON_SCHEMA, "state": "complete",
+                "comparison_id": comparison_id, "winner": winner,
+                "metrics": metrics, "report": saved["path"]}
+    except BaseException as exc:
+        message = str(exc)
+        state = ("cancelled" if "cancelled" in message else "timeout" if "timeout" in message
+                 else "failed")
+        with p.writer(), p.connect() as db:
+            db.execute("""UPDATE development_reference_comparisons
+                       SET state=?,heartbeat=?,error=? WHERE id=?""",
+                       (state, time.time(), message[:500], comparison_id))
+        raise
+
+
+def development_reference_status():
+    with p.connect() as db:
+        _provider_tables(db)
+        gate = db.execute("SELECT value FROM meta WHERE key=?", (REFERENCE_META,)).fetchone()
+        default = db.execute("SELECT value FROM meta WHERE key=?", (REFERENCE_DEFAULT_META,)).fetchone()
+        comparisons = [dict(row) for row in db.execute(
+            "SELECT id,state,created,heartbeat,error FROM development_reference_comparisons ORDER BY created")]
+    return {"schema": REFERENCE_SCHEMA, "frozen": gate is not None,
+            "default": json.loads(default[0])["winner"] if default else None,
+            "comparisons": comparisons, "qualification_used": False}
+
+
+def stop_development_reference():
+    with p.connect() as db:
+        _provider_tables(db)
+        active = db.execute("SELECT 1 FROM development_reference_comparisons WHERE state='running'").fetchone()
+    p.require(active is not None, "no development reference comparison is running")
+    p.atomic(p.local_path(REFERENCE_STOP), b"stop\n")
+    return {"state": "cancel-requested"}
 
 
 def _reread_input(db, data):
@@ -318,6 +827,8 @@ def _reread_input(db, data):
                         (data["sample_id"],)).fetchone()
     p.require(sample is not None and sample["split"] in {"train", "dev"},
               "board re-read is limited to TRAIN and DEV")
+    p.require(sample["id"] not in _reference_sample_ids(db),
+              "frozen reference-first pages cannot receive board re-read proposals")
     p.require(sample["revision"] == data["revision"] and sample["sha"] == data["image_sha256"],
               "page changed before board re-read")
     draft = db.execute("SELECT * FROM web_drafts WHERE sample=?", (sample["id"],)).fetchone()
@@ -329,7 +840,7 @@ def _reread_input(db, data):
     p.require(isinstance(boards, list) and data["board_index"] < len(boards), "draft board unavailable")
     draft_board = boards[data["board_index"]]
     p.annotation_validate({"kind": "boards", "complete_page": True, "boards": [draft_board]},
-                          sample["width"], sample["height"])
+                          sample["width"], sample["height"], allow_unknown_orientation=True)
     p.require(p.canonical(draft_board["corners"]) == p.canonical(data["corners"]),
               "draft corners changed before board re-read")
     provider = db.execute("SELECT * FROM provider_manifests WHERE id=? AND capability='labels'",
@@ -392,7 +903,8 @@ def validate_reread_result(value, body, width, height):
               "invalid board re-read result identity")
     p.annotation_validate({"kind": "boards", "complete_page": True,
                            "boards": [{"corners": value["corners"], "labels": value["labels"],
-                                       "orientation": "unknown"}]}, width, height)
+                                       "orientation": "unknown"}]}, width, height,
+                          allow_unknown_orientation=True)
     p.require(value["provider"] == body["labeler"]["manifest"], "board re-read provider changed")
     p.require(isinstance(value["uncertain"], list) and len(value["uncertain"]) == 64
               and all(type(item) is bool for item in value["uncertain"])
@@ -552,10 +1064,11 @@ def _selected_samples(db, scope, maximum):
         "accepted-dev": "json_extract(o.body,'$.split')='dev' AND s.accepted=1",
     }.get(scope)
     p.require(where is not None, "proposal scope must exclude qualification")
+    reference_samples = _reference_sample_ids(db)
     rows = db.execute(f"""SELECT s.id,s.revision,s.sha FROM samples s JOIN sources o ON o.id=s.source
-        WHERE s.source NOT IN (SELECT source FROM exclusions) AND {where} ORDER BY s.source,s.page LIMIT ?""",
-                      (maximum,)).fetchall()
-    p.require(rows, "no eligible TRAIN pages for proposal run")
+        WHERE s.source NOT IN (SELECT source FROM exclusions) AND {where} ORDER BY s.source,s.page""").fetchall()
+    rows = [row for row in rows if row["id"] not in reference_samples][:maximum]
+    p.require(rows, "no eligible TRAIN/DEV pages for proposal run")
     return [{"id": r["id"], "revision": r["revision"], "image_sha256": r["sha"]} for r in rows]
 
 
@@ -650,7 +1163,7 @@ def validate_result(value, width, height):
                   "invalid proposal board")
         p.annotation_validate({"kind":"boards","complete_page":True,"boards":[
             {"corners":board["corners"],"labels":board["labels"],"orientation":board["orientation"]}
-        ]},width,height)
+        ]},width,height,allow_unknown_orientation=True)
         p.require(isinstance(board["uncertain"],list) and len(board["uncertain"]) == 64
                   and all(type(x) is bool for x in board["uncertain"]), "invalid proposal uncertainty")
         p.require(isinstance(board["probabilities"],list) and len(board["probabilities"]) == 64,
@@ -930,6 +1443,13 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init")
     sub.add_parser("providers")
+    freeze = sub.add_parser("freeze-dev-reference")
+    freeze.add_argument("samples", nargs=REFERENCE_SAMPLES)
+    compare = sub.add_parser("compare-dev-reference")
+    compare.add_argument("--candidate", required=True)
+    compare.add_argument("--after-repair", action="store_true")
+    sub.add_parser("dev-reference-status")
+    sub.add_parser("stop-dev-reference")
     register = sub.add_parser("register")
     register.add_argument("manifest")
     start = sub.add_parser("start")
@@ -957,7 +1477,13 @@ def main():
         return
     if args.command not in {"init", "run", "reread"}:
         initialize()
-    result = {"init": initialize, "providers": providers, "register": lambda: register_manifest(args.manifest),
+    result = {"init": initialize, "providers": providers,
+              "freeze-dev-reference": lambda: freeze_development_reference(args.samples),
+              "compare-dev-reference": lambda: compare_development_reference(
+                  args.candidate, after_repair=args.after_repair),
+              "dev-reference-status": development_reference_status,
+              "stop-dev-reference": stop_development_reference,
+              "register": lambda: register_manifest(args.manifest),
               "start": lambda: create_run(args.localizer,args.labeler,args.scope,args.max_pages),
               "resume": lambda: resume(args.run_id,args.after_repair), "run": lambda: run(args.run_id),
               "reread": lambda: run_board_reread(args.request_id),

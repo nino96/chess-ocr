@@ -206,6 +206,8 @@ def candidate_proposal(data, candidate):
         row = sample_row(db, data["sample_id"])
         split = db.execute("SELECT json_extract(body,'$.split') FROM sources WHERE id=?",
                            (row["source"],)).fetchone()[0]
+        p.require(row["id"] not in proposals._reference_sample_ids(db),
+                  "frozen reference-first pages cannot receive model proposals")
     p.require(split in {"train", "dev"}, "candidate proposals are forbidden on qualification")
     p.require(type(data["revision"]) is int and data["revision"] == row["revision"]
               and data["image_sha256"] == row["sha"], "page changed; reload before proposing")
@@ -223,7 +225,8 @@ def candidate_proposal(data, candidate):
               and result["model"] == candidate.public_identity, "invalid candidate result")
     if result["boards"]:
         p.annotation_validate({"kind": "boards", "complete_page": True,
-                               "boards": result["boards"]}, row["width"], row["height"])
+                               "boards": result["boards"]}, row["width"], row["height"],
+                              allow_unknown_orientation=True)
     return {"schema": "chess-ocr-dataset-candidate/1", **result}
 
 
@@ -288,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
         if write:
             p.require(self.headers.get("Origin") == "http://" + host
                       and self.headers.get("X-Dataset-Request") == "1", "same-origin request required")
-        if self.path != "/" or write:
+        if urllib.parse.urlsplit(self.path).path != "/" or write:
             cookie = SimpleCookie()
             cookie.load(self.headers.get("Cookie", ""))
             p.require("dataset_session" in cookie and secrets.compare_digest(cookie["dataset_session"].value, self.server.session), "open the app to start a session")
@@ -297,7 +300,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.guard()
             route = urllib.parse.urlsplit(self.path)
-            if self.path == "/":
+            if route.path == "/":
+                query = urllib.parse.parse_qs(route.query, strict_parsing=True, max_num_fields=1)
+                p.require(not query or set(query) == {"sample"}, "invalid review link")
+                if query:
+                    p.token(query["sample"][0])
                 self.reply(200, UI.read_bytes(), "text/html; charset=utf-8", cookie=True)
             elif self.path == "/app.js":
                 self.reply(200, SCRIPT.read_bytes(), "text/javascript; charset=utf-8")

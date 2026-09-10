@@ -39,11 +39,11 @@ complete the source-diverse dataset, or qualify recognition.
 
 Built-in provider IDs are:
 
-| Capability   | Provider               | Runtime                                |
-| ------------ | ---------------------- | -------------------------------------- |
-| Localization | `fenshot-localizer-v1` | unchanged FENShot grid detector        |
-| Localization | `classical-grid-v1`    | deterministic multi-grid evidence      |
-| Labels       | `fenshot-labeler-v1`   | unchanged FENShot ONNX tile classifier |
+| Capability   | Provider                       | Runtime                                                                  |
+| ------------ | ------------------------------ | ------------------------------------------------------------------------ |
+| Localization | `fenshot-localizer-v1`         | unchanged FENShot grid detector                                          |
+| Localization | `classical-grid-v1`            | deterministic multi-grid evidence                                        |
+| Labels       | `fenshot-labeler-v1`           | unchanged FENShot ONNX tile classifier                                   |
 | Labels       | `fenshot-rectified-labeler-v1` | FENShot labels after exact reviewer-supplied quadrilateral rectification |
 
 `chess-ocr-onnx-localizer-v1` and `chess-ocr-onnx-labeler-v1` are executable fixed
@@ -125,3 +125,38 @@ paired accuracy comparison can be reconstructed from it.
 The one bounded diagnostic run of both current localization paths is recorded in
 [the 2026-09-07 assisted-review smoke record](archive/assisted-review-smoke-2026-09-07.md).
 Its result was negative for both paths; neither is promoted on it.
+
+## Private DEV exact-grid comparison
+
+The [private reference-first decision](decisions/2026-09-10-private-dev-reference-gate.md)
+uses six provider-free, human-accepted DEV pages to select only the local board
+re-read helper. Register the retained v2 labeler manifest, verify the frozen gate,
+then run the foreground comparison:
+
+```sh
+pnpm run dataset proposals register work/candidates/providers/RETAINED_V2_LABELER.json
+pnpm run dataset proposals dev-reference-status
+pnpm run dataset proposals compare-dev-reference --candidate RETAINED_V2_PROVIDER_ID
+pnpm run dataset proposals stop-dev-reference
+```
+
+The stop command is for a comparison currently running in another terminal.
+Each provider-board attempt reserves 45 CPU seconds, including failures, with an
+aggregate ceiling of two hours and 64 accepted boards. The command verifies the
+six-page/three-component membership, source and page hashes, current human review
+history, exact saved corners, known orientations, absence of earlier provider
+evidence, registered immutable manifests, retained refiner hash, and raster limits.
+It runs FENShot and retained v2 on every accepted board; multiple boards on one
+page remain separate paired cases.
+
+The ignored report retains both raw label/probability results and chooses fewer
+wrong squares, then fewer wrong squares at confidence at least 0.99, then FENShot
+on an exact tie. A failed, cancelled, or timed-out comparison is recorded and
+requires diagnosis plus `--after-repair` before another attempt. An unchanged
+completed comparison is reused rather than rerun.
+
+The winning registered labeler becomes the local default shown by **Re-read this
+board**. Accepted annotations are never changed. If the gate, human truth, report,
+provider, or refiner becomes stale or unavailable, the dashboard safely returns
+to `fenshot-rectified-labeler-v1`. This selection is annotation assistance, not
+model promotion, end-to-end development scoring, or qualification evidence.

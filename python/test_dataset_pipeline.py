@@ -104,7 +104,7 @@ class PipelineTests(unittest.TestCase):
                 "image_sha256": p.digest(p.local_path(f"pages/{sample}.png")), "reviewer": reviewer,
                 "human": True, "elapsed_seconds": 45, "kind": "boards", "complete_page": True,
                 "boards": [{"corners": [[0,0], [160,0], [160,160], [0,160]],
-                            "labels": list("PNBRQKpnbrqk" + "."*52), "orientation": "unknown"}]}
+                            "labels": list("PNBRQKpnbrqk" + "."*52), "orientation": "white-bottom"}]}
 
     def submit(self, data):
         return p.submit_review(data)
@@ -160,7 +160,7 @@ class PipelineTests(unittest.TestCase):
         samples = [self.sample(f"qual-{index}", "qualification", f"qual-art-{index}", color)
                    for index, color in enumerate(("#f7f7f7", "#eeeeee", "#e5e5e5"), 1)]
         board = {"corners": [[0,0],[160,0],[160,160],[0,160]],
-                 "labels": list("PNBRQKpnbrqk" + "."*52), "orientation": "unknown"}
+                 "labels": list("PNBRQKpnbrqk" + "."*52), "orientation": "white-bottom"}
         with p.connect() as db:
             for index, sample in enumerate(samples):
                 annotation = p.canonical({"kind": "boards", "complete_page": True,
@@ -248,6 +248,19 @@ class PipelineTests(unittest.TestCase):
             mutate(copy)
             with self.assertRaises(p.Invalid):
                 p.annotation_validate(copy, 160, 160)
+
+    def test_submission_requires_orientation_but_drafts_and_negative_pages_do_not(self):
+        sample = self.sample()
+        unknown = self.review_data(sample)
+        unknown["boards"][0]["orientation"] = "unknown"
+        with self.assertRaisesRegex(p.Invalid, "orientation must be"):
+            self.submit(unknown)
+        self.assertEqual(
+            p.annotation_validate(unknown, 160, 160, allow_unknown_orientation=True)["boards"][0]["orientation"],
+            "unknown",
+        )
+        negative = {**unknown, "kind": "negative", "boards": []}
+        self.assertEqual(self.submit(negative)["state"], "accepted")
 
     def test_integrity_and_duplicates_block_export(self):
         first = self.sample()

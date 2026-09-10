@@ -246,6 +246,7 @@ def _clear_active(marker):
         names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         with db:
             for name in ("review_metrics", "review_deferrals", "board_rereads",
+                         "development_reference_comparisons",
                          "proposal_results", "proposal_attempts", "proposal_runs", "web_drafts",
                          "board_signatures", "duplicates", "reviews", "samples", "exclusions",
                          "jobs", "reservations", "source_history", "sources"):
@@ -253,11 +254,14 @@ def _clear_active(marker):
                     db.execute("DELETE FROM " + name)
             db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", ("carryover", p.canonical(marker["carryover"])))
             db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", ("worker", p.canonical({"state": "idle"})))
-            db.execute("DELETE FROM meta WHERE key='qualification_seal' OR key LIKE 'render:%'")
+            db.execute("""DELETE FROM meta WHERE key IN (
+                       'qualification_seal','development_reference_gate',
+                       'development_reference_default') OR key LIKE 'render:%'""")
     finally:
         db.close()
     p.local_path("stop").unlink(missing_ok=True)
     p.local_path("proposal-stop").unlink(missing_ok=True)
+    p.local_path("proposals/development-reference-stop").unlink(missing_ok=True)
 
 
 def _complete(marker, interrupt_at=None):
@@ -321,6 +325,11 @@ def reset_dataset(confirmation, *, _interrupt_at=None):
                 active_run = db.execute("SELECT 1 FROM proposal_runs WHERE state IN ('starting','running') AND heartbeat>?",
                                         (time.time() - 90,)).fetchone()
                 p.require(active_run is None, "stop the active proposal job before resetting")
+            if "development_reference_comparisons" in names:
+                active_comparison = db.execute(
+                    "SELECT 1 FROM development_reference_comparisons WHERE state='running'").fetchone()
+                p.require(active_comparison is None,
+                          "stop the active development reference comparison before resetting")
             budget = p.meta(db, "budget")
             p.require(p.size_on_disk() + active.stat().st_size <= budget["storage_bytes"],
                       "reset archive backup exceeds storage ceiling")

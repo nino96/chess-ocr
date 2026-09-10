@@ -231,10 +231,43 @@ one self-attested human review of the pixels accepts a matching annotation, and
 corrections create a new revision needing a human review of that revision.
 
 All labels are image-relative row-major; `.` is empty, uppercase white, lowercase
-black. Orientation may remain unknown. Page kind and complete-page review are
-required. A page with incomplete/unsupported diagrams must be marked partial or
-unsupported; it is excluded from detector training rather than exported as an
-unlabelled negative. No missing side-to-move or other FEN fields are fabricated.
+black. Drafts and proposals may keep orientation unknown, but every submitted
+board requires `white-bottom` or `black-bottom`. The browser selects the first
+unresolved board and focuses its orientation control. Negative, partial, and
+unsupported pages have no board orientation to declare. Page kind and
+complete-page review are required. A page with incomplete/unsupported diagrams
+must be marked partial or unsupported; it is excluded from detector training
+rather than exported as an unlabelled negative. No missing side-to-move or other
+FEN fields are fabricated.
+
+### Six-page private DEV reference gate
+
+For the fixed reference-first comparison, ingest the three reviewed private DEV
+components separately with 12 uniformly selected pages each. Keep unrelated or
+not-yet-admitted PDFs outside the inbox during each invocation. Inspect the
+rendered pages without recognition, choose the first two suitable diagram pages
+from each component, and freeze exactly those six pristine samples:
+
+```sh
+pnpm run dataset proposals freeze-dev-reference SAMPLE_1 SAMPLE_2 SAMPLE_3 SAMPLE_4 SAMPLE_5 SAMPLE_6
+pnpm run dataset proposals dev-reference-status
+pnpm run dataset serve --port 8766
+```
+
+The freeze command returns six `/?sample=...` paths. Append each path to the
+loopback dashboard origin for a fixed review link. It requires exactly two pages
+from each of three declared lineage components, verifies current page/source
+hashes, rejects TRAIN or qualification membership and cross-split lineage, and
+rejects any prior review, draft, provider run, result, or board re-read. Frozen
+reference pages are then excluded from detached proposal jobs, configured local
+candidate proposals, and `Re-read this board`.
+
+Review and accept all six manually. Each complete board needs exact four-corner
+geometry, a selected orientation, and 64 checked squares. The membership record,
+comparison evidence, provider default, page pixels, private identities, and hashes
+remain under ignored `work/dataset/`; `dataset validate` checks the frozen record's
+integrity. This is a small development gate, not the full DEV collection and not
+qualification.
 
 Imports check the original image hash and current revision. Late/stale reviews
 are rejected, accepted edits are never overwritten, and all imported decisions

@@ -111,7 +111,7 @@ class DatasetServerTests(unittest.TestCase):
                 "reviewer": reviewer, "human": True, "elapsed_seconds": 10,
                 "kind": "boards", "complete_page": True,
                 "boards": [{"corners": [[0, 0], [160, 0], [160, 160], [0, 160]],
-                            "labels": list("PNBRQKpnbrqk" + "." * 52), "orientation": "unknown"}]}
+                            "labels": list("PNBRQKpnbrqk" + "." * 52), "orientation": "white-bottom"}]}
 
     def post(self, path, value, headers):
         return self.request("POST", path, p.canonical(value).encode(), headers)
@@ -119,6 +119,10 @@ class DatasetServerTests(unittest.TestCase):
     def test_handshake_and_request_guards(self):
         status, _, _ = self.request("GET", "/api/queue")
         self.assertEqual(status, 400)
+        status, headers, _ = self.request("GET", f"/?sample={self.sample}")
+        self.assertEqual(status, 200)
+        self.assertIn("Set-Cookie", headers)
+        self.assertEqual(self.request("GET", "/?sample=../bad")[0], 400)
         status, _, _ = self.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(status, 400)
         status, _, _ = self.request("GET", "/", headers={"Host": "example.invalid:8766"})
@@ -166,6 +170,10 @@ class DatasetServerTests(unittest.TestCase):
         self.assertEqual(candidate.size, (160, 160))
         with p.connect() as db:
             self.assertEqual(db.execute("SELECT accepted FROM samples WHERE id=?", (self.sample,)).fetchone()[0], 0)
+        with patch.object(s.proposals, "_reference_sample_ids", return_value={self.sample}):
+            status, _, body = self.post("/api/candidate", request, self.write_headers(cookie))
+        self.assertEqual(status, 409)
+        self.assertIn("reference-first", json.loads(body)["error"])
         self.assertEqual(self.post("/api/candidate", {**request, "revision": 1},
                                    self.write_headers(cookie))[0], 409)
 

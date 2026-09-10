@@ -821,7 +821,7 @@ def cumulative_accounting(db):
             "review_seconds": float(carry.get("review_seconds", 0)) + reviews[1]}
 
 
-def annotation_validate(data, width, height):
+def annotation_validate(data, width, height, *, allow_unknown_orientation=False):
     require(data.get("kind") in {"boards", "negative", "partial", "unsupported"}, "invalid page kind")
     require(data.get("complete_page") is True, "all page diagrams must be inspected")
     boards = data["boards"]
@@ -830,7 +830,10 @@ def annotation_validate(data, width, height):
     for board in boards:
         labels = board["labels"]
         require(isinstance(labels, list) and len(labels) == 64 and all(type(x) is str and x in LABELS and len(x) == 1 for x in labels), "64 image-relative labels required")
-        require(board["orientation"] in {"unknown", "white-bottom", "black-bottom"}, "invalid orientation")
+        orientations = ({"unknown", "white-bottom", "black-bottom"}
+                        if allow_unknown_orientation else {"white-bottom", "black-bottom"})
+        require(board["orientation"] in orientations,
+                "board orientation must be white-bottom or black-bottom")
         corners = board["corners"]
         require(isinstance(corners, list) and len(corners) == 4, "four corners required")
         for point in corners:
@@ -1155,6 +1158,15 @@ def validate(db):
                     "qualification seal changed")
         except (Invalid, KeyError, TypeError, ValueError, json.JSONDecodeError, OSError):
             errors.append("qualification-seal-integrity")
+    if db.execute("SELECT 1 FROM meta WHERE key='development_reference_gate'").fetchone():
+        try:
+            if __package__:
+                from . import dataset_proposals as reference_proposals
+            else:
+                import dataset_proposals as reference_proposals
+            reference_proposals._load_reference_gate(db)
+        except (Invalid, KeyError, TypeError, ValueError, json.JSONDecodeError, OSError):
+            errors.append("development-reference-integrity")
     return {"schema": SCHEMA, "errors": sorted(set(errors)), "coverage": coverage,
             "unreviewed_pages": sum(not r["accepted"] for r in samples.values()),
             "excluded_duplicates": len(excluded), "recognition_qualified": False,

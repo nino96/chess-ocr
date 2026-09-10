@@ -1784,6 +1784,20 @@
               if (!validBoard(b, data.width, data.height))
                 throw Error("a board is incomplete or invalid");
             });
+            const unknownOrientation = state.boards.findIndex(
+              (candidate) => candidate.orientation === "unknown",
+            );
+            if (unknownOrientation >= 0) {
+              selected = unknownOrientation;
+              selectedCorner = 0;
+              placing = -1;
+              render();
+              $("orientation").focus();
+              throw Error(
+                "choose White at bottom or Black at bottom for Board " +
+                  (unknownOrientation + 1),
+              );
+            }
             const proposal = {
               schema: "chess-ocr-dataset-review/1",
               sample_id: data.sample_id,

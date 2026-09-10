@@ -71,19 +71,25 @@ class DatasetResetTests(unittest.TestCase):
         self.assertNotEqual(again["archive"], result["archive"])
         self.assertEqual(p.status()["review_decisions"], 1)
 
-    def test_reset_archives_and_clears_qualification_seal(self):
+    def test_reset_archives_and_clears_evaluation_seals_and_defaults(self):
         evaluation = p.local_path("evaluation/qualification-test.json")
         p.write_json(evaluation, {"schema": "chess-ocr-qualification-seal/1"})
         with p.connect() as db:
             p.set_meta(db, "qualification_seal",
                        {"id": "test", "path": "evaluation/qualification-test.json"})
+            p.set_meta(db, "development_reference_gate",
+                       {"id": "test", "path": "evaluation/development-test.json"})
+            p.set_meta(db, "development_reference_default",
+                       {"winner": "test"})
         result = reset.reset_dataset("START OVER")
         archived = p.local_path(result["archive"]) / "evaluation/qualification-test.json"
         self.assertTrue(archived.is_file())
         self.assertFalse(p.local_path("evaluation").exists())
         with p.connect() as db:
-            self.assertIsNone(db.execute(
-                "SELECT 1 FROM meta WHERE key='qualification_seal'").fetchone())
+            for key in ("qualification_seal", "development_reference_gate",
+                        "development_reference_default"):
+                self.assertIsNone(db.execute(
+                    "SELECT 1 FROM meta WHERE key=?", (key,)).fetchone())
 
     def test_reset_refuses_live_proposal_run(self):
         with p.connect() as db:

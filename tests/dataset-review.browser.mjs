@@ -375,6 +375,16 @@ test("offline review edits image-relative labels, exports versioned decisions an
     await page.locator("#export").click();
     assert.match(await page.locator("#status").textContent(), /complete-page/);
     await page.locator("#complete-page").check();
+    await orientation.selectOption("unknown");
+    await page.locator("#export").click();
+    assert.match(
+      await page.locator("#status").textContent(),
+      /choose White at bottom or Black at bottom for Board 1/,
+    );
+    assert.equal(
+      await page.locator(":focus").getAttribute("id"),
+      "orientation",
+    );
     await page.getByLabel("TL x coordinate", { exact: true }).fill("159");
     await page.getByLabel("TL x coordinate", { exact: true }).press("Tab");
     await page.locator("#export").click();
@@ -384,6 +394,7 @@ test("offline review edits image-relative labels, exports versioned decisions an
     );
     await page.getByLabel("TL x coordinate", { exact: true }).fill("0");
     await page.getByLabel("TL x coordinate", { exact: true }).press("Tab");
+    await orientation.selectOption("white-bottom");
     const downloadPromise = page.waitForEvent("download");
     await page.locator("#export").click();
     const download = await downloadPromise;
