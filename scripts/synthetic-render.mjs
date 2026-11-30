@@ -29,7 +29,22 @@ const MAX_PAGES = 64;
 const MAX_SVG_BYTES = 256 * 1024;
 const PIECES = "PNBRQKpnbrqk";
 const EMPTY = ".";
-const SETS = ["chessnut", "fantasy", "rhosgfx"];
+const DEFAULT_SETS = ["chessnut", "fantasy", "rhosgfx"];
+
+function approvedSets(sets = DEFAULT_SETS) {
+  assert(
+    Array.isArray(sets) && sets.length >= 1 && sets.length <= 16,
+    "piece-set count invalid",
+  );
+  assert(
+    sets.every(
+      (set) => typeof set === "string" && /^[a-z0-9-]{1,40}$/.test(set),
+    ),
+    "piece-set identifier invalid",
+  );
+  assert(new Set(sets).size === sets.length, "duplicate piece set");
+  return sets;
+}
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const pad = (index) => String(index).padStart(6, "0");
@@ -197,7 +212,7 @@ function board(id, set, labels, orientation, x, y, size, positionKind, parent) {
 }
 
 /** Return a JSON-safe page recipe. Labels are image-relative, top-left to bottom-right. */
-export function makeRecipe(seed, index) {
+export function makeRecipe(seed, index, sets = DEFAULT_SETS) {
   assert(
     Number.isInteger(index) && index >= 0 && index < 1_000_000,
     "index must be a bounded non-negative integer",
@@ -206,9 +221,10 @@ export function makeRecipe(seed, index) {
     typeof seed === "string" || Number.isInteger(seed),
     "seed must be a string or integer",
   );
+  const activeSets = approvedSets(sets);
   const random = rng(seed, index),
     variant = index % 4,
-    set = SETS[Math.floor(index / 3) % SETS.length];
+    set = activeSets[Math.floor(index / 3) % activeSets.length];
   const positionKind =
     // Deliberately capped at five percent: only three original, checked opening states exist.
     index % 20 === 0
@@ -267,7 +283,7 @@ export function makeRecipe(seed, index) {
       ),
       board(
         "board-1",
-        SETS[(index + 1) % SETS.length],
+        activeSets[(index + 1) % activeSets.length],
         teaching("sparse", random),
         "white-bottom",
         460,
@@ -292,7 +308,7 @@ export function makeRecipe(seed, index) {
       ),
       board(
         "board-1",
-        SETS[(index + 2) % SETS.length],
+        activeSets[(index + 2) % activeSets.length],
         teaching("dense", random),
         "black-bottom",
         62,
@@ -361,7 +377,8 @@ export function makeRecipe(seed, index) {
   };
 }
 
-export function validateRecipe(recipe, fidelity = false) {
+export function validateRecipe(recipe, fidelity = false, sets = DEFAULT_SETS) {
+  const activeSets = approvedSets(sets);
   assert(recipe && typeof recipe === "object", "recipe must be an object");
   validatePerspective(
     recipe.condition.perspective ?? null,
@@ -419,7 +436,7 @@ export function validateRecipe(recipe, fidelity = false) {
   );
   for (const b of [...recipe.boards, ...(recipe.unsupported_boards || [])]) {
     assert(/^[a-z0-9-]{1,40}$/.test(b.id), "board id invalid");
-    assert(SETS.includes(b.set), "unapproved piece set");
+    assert(activeSets.includes(b.set), "unapproved piece set");
     assert(
       Array.isArray(b.labels) &&
         b.labels.length === 64 &&
@@ -498,7 +515,8 @@ function safePath(root, candidate) {
   );
   return result;
 }
-async function approvedGlyphs(assetRoot) {
+async function approvedGlyphs(assetRoot, sets = DEFAULT_SETS) {
+  const activeSets = approvedSets(sets);
   const provenance = JSON.parse(await readFile(PROVENANCE, "utf8"));
   const approved = new Map(
     provenance.records
@@ -506,7 +524,7 @@ async function approvedGlyphs(assetRoot) {
       .map((r) => [r.id, r]),
   );
   const glyphs = {};
-  for (const set of SETS)
+  for (const set of activeSets)
     for (const piece of [
       "bB",
       "bK",
@@ -688,6 +706,7 @@ export async function renderBatch({
   recipes,
   outputDir,
   fidelity = false,
+  sets,
 }) {
   assert(
     Array.isArray(recipes) && recipes.length > 0 && recipes.length <= MAX_PAGES,
@@ -697,10 +716,22 @@ export async function renderBatch({
     typeof outputDir === "string" && outputDir.length > 0,
     "outputDir required",
   );
-  recipes.forEach((recipe) => validateRecipe(recipe, fidelity));
+  const recipeSets = [
+    ...new Set(
+      recipes.flatMap((recipe) =>
+        [...recipe.boards, ...(recipe.unsupported_boards || [])].map(
+          (board) => board.set,
+        ),
+      ),
+    ),
+  ];
+  const activeSets = approvedSets(
+    sets || (recipeSets.length ? recipeSets : DEFAULT_SETS),
+  );
+  recipes.forEach((recipe) => validateRecipe(recipe, fidelity, activeSets));
   const resolvedRoot = resolve(assetRoot);
   await access(resolvedRoot);
-  const glyphs = await approvedGlyphs(resolvedRoot);
+  const glyphs = await approvedGlyphs(resolvedRoot, activeSets);
   const degradationSource = (
     await readFile(
       new URL("./synthetic-degradation.mjs", import.meta.url),
@@ -765,7 +796,7 @@ export async function renderBatch({
 async function main(argv) {
   const [command, ...args] = argv;
   if (command === "recipes") {
-    const [seed, startText, countText] = args;
+    const [seed, startText, countText, setsText] = args;
     const start = Number(startText),
       count = Number(countText);
     assert(
@@ -774,13 +805,18 @@ async function main(argv) {
         start >= 0 &&
         Number.isInteger(count) &&
         count > 0 &&
-        count <= MAX_PAGES,
-      `usage: node scripts/synthetic-render.mjs recipes <seed> <start> <count 1-${MAX_PAGES}>`,
+        count <= MAX_PAGES &&
+        args.length <= 4,
+      `usage: node scripts/synthetic-render.mjs recipes <seed> <start> <count 1-${MAX_PAGES}> [sets-json]`,
     );
+    const sets =
+      setsText === undefined
+        ? DEFAULT_SETS
+        : approvedSets(JSON.parse(setsText));
     process.stdout.write(
       JSON.stringify(
         Array.from({ length: count }, (_, offset) =>
-          makeRecipe(seed, start + offset),
+          makeRecipe(seed, start + offset, sets),
         ),
       ) + "\n",
     );
@@ -817,10 +853,13 @@ async function main(argv) {
   }
   if (command === "assets") {
     assert(
-      args.length <= 1,
-      "usage: node scripts/synthetic-render.mjs assets [asset-root]",
+      args.length <= 2,
+      "usage: node scripts/synthetic-render.mjs assets [asset-root] [sets-json]",
     );
-    const glyphs = await approvedGlyphs(resolve(args[0] || DEFAULT_ASSET_ROOT));
+    const glyphs = await approvedGlyphs(
+      resolve(args[0] || DEFAULT_ASSET_ROOT),
+      args[1] === undefined ? DEFAULT_SETS : approvedSets(JSON.parse(args[1])),
+    );
     process.stdout.write(
       JSON.stringify({
         verified: Object.keys(glyphs).sort(),

@@ -18,6 +18,20 @@ test("synthetic recipes are deterministic and label every square in image row-ma
   }
 });
 
+test("a recipe can use only its explicit provenance-reviewed piece-family allowlist", () => {
+  const sets = ["design-a", "design-b", "design-c", "design-d"];
+  const recipe = makeRecipe("v2", 3, sets);
+  validateRecipe(recipe, false, sets);
+  assert.ok(
+    recipe.boards.every((board: { set: string }) => sets.includes(board.set)),
+  );
+  assert.throws(() => validateRecipe(recipe), /unapproved piece set/);
+  assert.throws(
+    () => makeRecipe("v2", 3, ["design-a", "design-a"]),
+    /duplicate/,
+  );
+});
+
 test("invalid off-axis geometry is rejected instead of mislabeled", () => {
   const recipe = makeRecipe(1, 2);
   for (let i = 0; i < 12000; i++) validateRecipe(makeRecipe(20260907, i));

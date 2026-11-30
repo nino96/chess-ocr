@@ -6,7 +6,29 @@ import { createHash } from "node:crypto";
 import { makeRecipe, renderBatch } from "./synthetic-render.mjs";
 import { degradationRecipe } from "./synthetic-degradation.mjs";
 
-const out = "work/dataset/bootstrap/fidelity";
+const defaultSets = ["chessnut", "fantasy", "rhosgfx"];
+const usage =
+  "usage: node scripts/synthetic-fidelity.mjs [--sets <json-array>] [--output <relative-directory>]";
+const args = process.argv.slice(2);
+let sets = defaultSets;
+let out = "work/dataset/bootstrap/fidelity";
+for (let i = 0; i < args.length; i += 2) {
+  if (args[i] === "--sets") sets = JSON.parse(args[i + 1] || "");
+  else if (args[i] === "--output") out = args[i + 1] || "";
+  else throw new Error(usage);
+}
+if (
+  args.length % 2 ||
+  !Array.isArray(sets) ||
+  sets.length < 3 ||
+  sets.length > 16 ||
+  new Set(sets).size !== sets.length ||
+  !sets.every(
+    (set) => typeof set === "string" && /^[a-z0-9-]{1,40}$/.test(set),
+  ) ||
+  !/^work\/dataset\/bootstrap\/[a-z0-9-]+$/.test(out)
+)
+  throw new Error(usage);
 await mkdir(out, { recursive: true });
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const generation = {
@@ -14,6 +36,7 @@ const generation = {
   control_sha256: sha(await readFile("scripts/synthetic-fidelity.mjs")),
   effects_sha256: sha(await readFile("scripts/synthetic-degradation.mjs")),
   perspective_sha256: sha(await readFile("scripts/synthetic-perspective.mjs")),
+  sets,
 };
 const pieces = [
   ".",
@@ -46,9 +69,9 @@ const ids = [
   "bK",
 ];
 const recipes = [];
-for (const set of ["chessnut", "fantasy", "rhosgfx"]) {
+for (const set of sets) {
   for (const piece of pieces) {
-    const recipe = makeRecipe(20260907, 1);
+    const recipe = makeRecipe(20260907, 1, sets);
     Object.assign(recipe, {
       index: 100000 + recipes.length,
       width: 960,
@@ -84,9 +107,9 @@ for (const set of ["chessnut", "fantasy", "rhosgfx"]) {
 }
 // A deterministic mixed subset covers multi-board transforms, hatching, rotations,
 // both orientations and sizes. Partial pages are rendered but not classifier truth.
-for (let i = 0; i < 40; i++) recipes.push(makeRecipe(20260907, i));
+for (let i = 0; i < 40; i++) recipes.push(makeRecipe(20260907, i, sets));
 // Worst admitted 150px size: every class on both parities, all designs/effects.
-for (const [setIndex, set] of ["chessnut", "fantasy", "rhosgfx"].entries()) {
+for (const [setIndex, set] of sets.entries()) {
   for (let effect = 0; effect < 4; effect++) {
     const recipe = structuredClone(recipes[0]);
     Object.assign(recipe, {

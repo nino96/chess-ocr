@@ -1,5 +1,6 @@
 """Independent DOM-control comparison, production geometry and lazy tensor check."""
 import json
+import os
 from pathlib import Path
 import statistics
 
@@ -8,7 +9,7 @@ import synthetic_training as t
 from synthetic_job import runtime_identity
 from synthetic_effect_reference import apply_effect
 
-ROOT = d.REPO / "work/dataset/bootstrap/fidelity"
+ROOT = Path(os.environ.get("SYNTHETIC_FIDELITY_ROOT", d.REPO / "work/dataset/bootstrap/fidelity"))
 
 
 def tile_bytes(grid, index):
@@ -16,10 +17,11 @@ def tile_bytes(grid, index):
     return grid.crop((x+3,y+3,x+93,y+93)).resize((24,24),d.pillow().Resampling.BOX).tobytes()
 
 
-def audit_effects(records):
+def audit_effects(records, sets):
     audits=[r for r in records if r["recipe"]["index"]>=300000]
-    d.require(len(audits)==12,"missing smallest-board effect audits")
-    d.require({(r["recipe"]["boards"][0]["set"],r["recipe"]["condition"]["degradation"]["variant"]) for r in audits} == {(s,e) for s in ("chessnut","fantasy","rhosgfx") for e in ("blank","paper","faded","soft")},"incomplete effect/design coverage")
+    effects=("blank","paper","faded","soft")
+    d.require(len(audits)==len(sets)*len(effects),"missing smallest-board effect audits")
+    d.require({(r["recipe"]["boards"][0]["set"],r["recipe"]["condition"]["degradation"]["variant"]) for r in audits} == {(s,e) for s in sets for e in effects},"incomplete effect/design coverage")
     minimum=float("inf")
     checked=0
     for r in audits:
@@ -43,24 +45,27 @@ def audit_effects(records):
                 minimum=min(minimum,margin)
                 d.require(margin>0,f"effect identity ambiguity at audit {recipe['index']} square {i}")
             checked+=1
-    return {"controls":12,"squares":checked,"minimum_class_margin":minimum,"state":"passed"}
+    return {"controls":len(audits),"squares":checked,"minimum_class_margin":minimum,"state":"passed"}
 
 
 def check():
     Image = d.pillow()
     records = json.loads((ROOT / "records.json").read_text())
     generation = d.read_json(ROOT / "generation.json")
+    sets = generation.get("sets")
+    d.require(isinstance(sets,list) and 3 <= len(sets) <= 16 and len(set(sets)) == len(sets), "invalid fidelity piece-family allowlist")
     for key, path in [("effects_sha256", "scripts/synthetic-degradation.mjs"), ("perspective_sha256", "scripts/synthetic-perspective.mjs")]:
         d.require(generation[key] == d.digest(d.REPO/path), "effect code changed; rerender fidelity")
     d.require(generation["renderer_sha256"] == d.digest(d.REPO/"scripts/synthetic-render.mjs") and generation["control_sha256"] == d.digest(d.REPO/"scripts/synthetic-fidelity.mjs"), "generation code changed; rerender fidelity")
     controls = d.read_json(ROOT / "controls.json")
     by_index = {r["recipe"]["index"]: r for r in records}
     expected = {(r["recipe"]["index"], i) for r in records if r["recipe"]["kind"] == "boards" for i in range(len(r["recipe"]["boards"]))}
-    d.require(len(records) == 91 and len(by_index) == 91, "missing fidelity pages")
+    expected_pages = 40 + 17 * len(sets)
+    d.require(len(records) == expected_pages and len(by_index) == expected_pages, "missing fidelity pages")
     d.require({(c["index"], c["board"]) for c in controls} == expected and len(controls) == len(expected), "missing or repeated controls")
     calibration = [r for r in records if 100000 <= r["recipe"]["index"] < 300000]
-    d.require(len(calibration) == 39, "missing calibration records")
-    d.require({(r["recipe"]["boards"][0]["set"], r["recipe"]["boards"][0]["labels"][0]) for r in calibration} == {(s,p) for s in ("chessnut","fantasy","rhosgfx") for p in d.LABELS}, "class/design calibration incomplete")
+    d.require(len(calibration) == len(sets) * len(d.LABELS), "missing calibration records")
+    d.require({(r["recipe"]["boards"][0]["set"], r["recipe"]["boards"][0]["labels"][0]) for r in calibration} == {(s,p) for s in sets for p in d.LABELS}, "class/design calibration incomplete")
     for r in calibration[:3]:
         d.require(d.digest(ROOT / "rebuild" / r["image"]) == r["image_sha256"], "rebuild differs")
     errors, measured = [], []
@@ -71,7 +76,7 @@ def check():
         for parity in (0,1):
             templates[(board["set"], board["labels"][0], parity)] = ref.crop((parity*96+3,3,parity*96+93,93)).resize((24,24), Image.Resampling.BOX).tobytes()
     identities_checked = 0
-    sheets = {s: Image.new("RGB", (1152, 232), "white") for s in ("chessnut","fantasy","rhosgfx")}
+    sheets = {s: Image.new("RGB", (1152, 232), "white") for s in sets}
     for control in controls:
         record = by_index[control["index"]]
         board = record["recipe"]["boards"][control["board"]]
@@ -129,14 +134,14 @@ def check():
                          "mean_mae": statistics.mean(tile_maes), "max_mae": max(tile_maes),
                          "calibration": calibration})
     try:
-        effect_audit = audit_effects(records)
+        effect_audit = audit_effects(records, sets)
     except d.Invalid as error:
         effect_audit = {"state":"failed","error":str(error)}
         errors.append(str(error))
     report = {"state": "passed" if not errors else "failed", "errors": errors,
               "effect_audit": effect_audit,
               "controls": len(measured), "tiles": len(measured)*64, "measurements": measured,
-              "calibration_controls": 39, "rebuild_pages": 3, "runtime": runtime_identity(),
+              "sets": sets, "calibration_controls": len(calibration), "rebuild_pages": 3, "runtime": runtime_identity(),
               "independent_identity_squares": identities_checked,
               "renderer_sha256": d.digest(d.REPO / "scripts/synthetic-render.mjs"),
               "control_sha256": d.digest(d.REPO / "scripts/synthetic-fidelity.mjs"),

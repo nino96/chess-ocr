@@ -90,6 +90,18 @@ class SyntheticTests(unittest.TestCase):
             with self.assertRaisesRegex(d.Invalid, "changed code"):
                 j.run()
 
+    def test_v2_configuration_requires_an_explicit_diverse_piece_family_allowlist(self):
+        c = j.configuration()
+        c.update(sets=[f"design-{n}" for n in range(8)], minimum_training_sets=8,
+                 fidelity_report="work/dataset/bootstrap/fidelity-v2/report.json")
+        path = self.root / "synthetic-v2.json"
+        d.write_json(path, c)
+        self.assertEqual(j.configuration(path)["sets"], c["sets"])
+        c["minimum_training_sets"] = 9
+        d.write_json(path, c)
+        with self.assertRaisesRegex(d.Invalid, "minimum piece-family"):
+            j.configuration(path)
+
     def test_failed_attempt_charged_and_budget_stops_retry(self):
         c = self.config()
         c["compute_seconds"] = 120
