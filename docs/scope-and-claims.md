@@ -139,7 +139,10 @@ FENShot is claimed.
 
 ## Local evaluation only
 
-Evaluation is local. **No model release or publication is approved.**
+Evaluation is local. **No model release or publication is approved.** The
+ChessQ candidate path is noncommercial-only: a commercial product, service or
+distribution using its artifacts needs a separate rights decision and any required
+permission from its publisher.
 
 - Checkpoints, ONNX files, generated manifests and raw run evidence stay in
   ignored storage and are never committed.

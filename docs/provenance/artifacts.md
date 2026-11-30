@@ -47,6 +47,23 @@ binary are verified against checked-in hashes before use. One WASM CPU thread
 runs inside a dedicated cancellable worker, with no runtime CDN. Deployment
 follows the [official local-asset guidance](https://onnxruntime.ai/docs/tutorials/web/deploy.html).
 
+## ChessQ V6 screen candidate
+
+ChessQ V6 Nano and Lite are proposed only for a local, noncommercial evaluation
+screen. The publisher's [model card](https://huggingface.co/joelseytre/chessq-lite)
+declares PolyForm Noncommercial 1.0.0; that restriction applies independently of
+this repository's MIT source license. The public browser service is excluded from
+evaluation because its terms say uploads may be used to improve recognition.
+
+No ChessQ artifact is admitted, downloaded or bundled yet. Before any local
+acquisition, record the immutable Hugging Face revision, direct artifact URL,
+byte SHA-256, size, model-card and license evidence hashes/review date, the
+publisher notice, tensor names/shapes, preprocessing and orientation behavior.
+Keep the artifact in ignored storage. A native result, ONNX Runtime Web result,
+and independent input/output contract check are all required before the candidate
+can enter the paired screen; browser compatibility is not inferred from a model
+listing. The screen may not upload book pages, private inputs or diagnostics.
+
 ## Native starting models
 
 See [native-runtime.md](../native-runtime.md) for the separate native artifact

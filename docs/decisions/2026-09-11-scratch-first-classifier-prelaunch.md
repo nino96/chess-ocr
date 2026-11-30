@@ -1,6 +1,6 @@
 # Scratch-first classifier prelaunch
 
-Status: active
+Status: superseded by [local ChessQ V6 candidate screen](2026-11-30-local-chessq-v6-candidate-screen.md)
 
 Owner direction recorded 2026-09-11 for issues #2 and #3.
 
