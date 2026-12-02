@@ -21,12 +21,26 @@ by a proposed architecture. Maintain the assigned issue's explicit budget.
    backend and deployment guide; full offline success is not a dependency when
    measured limits justify the fallback. Cloud spending/exposure requires approval.
 
-The active prelaunch sequence first screens a frozen, local ChessQ V6 recognizer
-on exact human geometry, loose crops and full pages against unchanged FENShot.
-It does not train or promote a replacement classifier. In parallel, #2 continues
-building source-diverse real pages for the detector, including negative and
-multi-board pages. Only a passing screen selects a classifier interface for later
-integration; detector evidence and end-to-end promotion remain separate.
+The next sequence is:
+
+1. Review and pin a ChessQ V6 Nano artifact and its license, contract and resource
+   reservation. Prepare a local paired screen using eligible human-reviewed grids.
+2. Compare Nano with unchanged FENShot on the same exact grids, then assess
+   label-preserving loose crops. Consider Lite only if Nano's measured errors
+   justify a bounded second screen. Record the result and browser compatibility.
+3. In parallel, #2 builds source-diverse real and synthetic data, including
+   small and multiple boards, negatives and partial pages. #18 addresses grid
+   refinement and proposal diagnostics. Evaluate the existing detector with a
+   fixed recognizer; propose detector training only with a frozen dataset, recipe
+   and budget justified by measured gaps.
+4. Combine the selected recognizer, detector and grid refiner. Compare original
+   full pages against unchanged FENShot, separating detection and piece errors.
+5. Freeze the candidate and evaluate untouched qualification data, then hand off
+   a qualifying contract to chess-reader for integration and device gates.
+
+Each step reports its own evidence; a promising crop screen does not establish
+full-page recognition. Private evaluation inputs remain local and do not become
+training data without explicit approval.
 
 The reader application remains elsewhere. This repo owns recognition, data,
 training/evaluation, export and a small demo. Use one backend-neutral response:

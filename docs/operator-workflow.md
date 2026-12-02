@@ -222,11 +222,10 @@ commands and the provider boundary are in [assisted dataset review](assisted-rev
 
 ## 5. Decide the larger collection budget
 
-Optional board proposals and piece-label assistance are framework work. The
-[scratch-first classifier decision](decisions/2026-09-11-scratch-first-classifier-prelaunch.md)
-keeps localization and detection fixed while classifier evidence is improved on
-exact accepted geometry. No additional owner review batch is part of that work
-package.
+Optional board proposals and piece-label assistance are framework work. Follow
+the [current sequence](../PLAN.md#ownership-and-minimal-sequence): screen ChessQ
+on reviewed grids while source-diverse data and grid-refinement work proceed.
+Detector training requires its own measured rationale, frozen data and budget.
 
 After the first review batch, the agent should bring you a concrete proposal with:
 
