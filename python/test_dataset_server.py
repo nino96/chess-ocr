@@ -111,7 +111,7 @@ class DatasetServerTests(unittest.TestCase):
                 "reviewer": reviewer, "human": True, "elapsed_seconds": 10,
                 "kind": "boards", "complete_page": True,
                 "boards": [{"corners": [[0, 0], [160, 0], [160, 160], [0, 160]],
-                            "labels": list("PNBRQKpnbrqk" + "." * 52), "orientation": "unknown"}]}
+                            "labels": list("PNBRQKpnbrqk" + "." * 52), "orientation": "white-bottom"}]}
 
     def post(self, path, value, headers):
         return self.request("POST", path, p.canonical(value).encode(), headers)
@@ -119,6 +119,10 @@ class DatasetServerTests(unittest.TestCase):
     def test_handshake_and_request_guards(self):
         status, _, _ = self.request("GET", "/api/queue")
         self.assertEqual(status, 400)
+        status, headers, _ = self.request("GET", f"/?sample={self.sample}")
+        self.assertEqual(status, 200)
+        self.assertIn("Set-Cookie", headers)
+        self.assertEqual(self.request("GET", "/?sample=../bad")[0], 400)
         status, _, _ = self.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(status, 400)
         status, _, _ = self.request("GET", "/", headers={"Host": "example.invalid:8766"})
@@ -166,6 +170,10 @@ class DatasetServerTests(unittest.TestCase):
         self.assertEqual(candidate.size, (160, 160))
         with p.connect() as db:
             self.assertEqual(db.execute("SELECT accepted FROM samples WHERE id=?", (self.sample,)).fetchone()[0], 0)
+        with patch.object(s.proposals, "_reference_sample_ids", return_value={self.sample}):
+            status, _, body = self.post("/api/candidate", request, self.write_headers(cookie))
+        self.assertEqual(status, 409)
+        self.assertIn("reference-first", json.loads(body)["error"])
         self.assertEqual(self.post("/api/candidate", {**request, "revision": 1},
                                    self.write_headers(cookie))[0], 409)
 
@@ -181,6 +189,61 @@ class DatasetServerTests(unittest.TestCase):
         status, _, body = self.post("/api/candidate", request, self.write_headers(cookie))
         self.assertEqual(status, 409)
         self.assertIn("page changed while proposing", json.loads(body)["error"])
+
+    def test_qualification_forbids_direct_candidate_proposals(self):
+        qualification = self.make_second_sample("qualification", "qualification")
+
+        class Candidate:
+            public_identity = {"name": "test", "version": "1",
+                               "qualification": "synthetic-development-only"}
+
+            def recognize(self, _image):
+                raise AssertionError("qualification pixels reached the provider")
+
+        self.server.candidate = Candidate()
+        cookie = self.handshake()
+        request = {"sample_id": qualification, "revision": 0,
+                   "image_sha256": p.digest(p.local_path(f"pages/{qualification}.png"))}
+        status, _, body = self.post("/api/candidate", request, self.write_headers(cookie))
+        self.assertEqual(status, 409)
+        self.assertIn("forbidden on qualification", json.loads(body)["error"])
+
+    def test_extension_and_board_reread_routes_preserve_request_contracts(self):
+        cookie = self.handshake()
+        headers = self.write_headers(cookie)
+        with patch.object(p, "extend_source", return_value={"state": "extended"}) as extend:
+            status, _, body = self.post("/api/extend", {"source": "test", "pages": "2-13"}, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["state"], "extended")
+        extend.assert_called_once_with("test", "2-13")
+
+        request_id = "a" * 64
+        start_result = {"schema": "chess-ocr-board-reread/1", "state": "starting",
+                        "request_id": request_id}
+        with patch.object(s.proposals, "create_board_reread", return_value=start_result) as start:
+            status, _, body = self.post("/api/reread/start", {"bound": "request"}, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), start_result)
+        start.assert_called_once_with({"bound": "request"})
+
+        with patch.object(s.proposals, "board_reread_status",
+                          return_value={"state": "complete"}) as reread_status:
+            status, _, body = self.request("GET", f"/api/reread/{request_id}",
+                                           headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["state"], "complete")
+        reread_status.assert_called_once_with(request_id)
+
+        with patch.object(s.proposals, "cancel_board_reread",
+                          return_value={"state": "cancel-requested"}) as cancel:
+            self.assertEqual(self.post("/api/reread/cancel", {"request_id": request_id}, headers)[0], 200)
+        cancel.assert_called_once_with(request_id)
+
+        apply_request = {"request_id": request_id, "sample_id": self.sample}
+        with patch.object(s.proposals, "apply_board_reread",
+                          return_value={"state": "applicable"}) as apply:
+            self.assertEqual(self.post("/api/reread/apply", apply_request, headers)[0], 200)
+        apply.assert_called_once_with(apply_request)
 
     def test_queue_exposes_only_cross_split_duplicate_candidates(self):
         same_split = self.make_second_sample("same", "train")
@@ -332,11 +395,16 @@ class DatasetServerTests(unittest.TestCase):
         state = {"boards": [board], "kind": "boards", "reviewer": "human", "human": True,
                  "complete": True, "elapsed_seconds": 12, "proposal_base": [board],
                  "proposal_run": None,
-                 "touched": {"boards": [], "corners": [], "squares": ["0:0"], "corrections": ["0:0"]}}
+                 "touched": {"boards": [], "corners": [], "squares": ["0:0"], "corrections": ["0:0"]},
+                 "timing": {"schema": "chess-ocr-review-timing/2", "total_active_seconds": 12,
+                            "geometry_active_seconds": 3, "entry_active_seconds": 5,
+                            "verification_active_seconds": 4, "mode": "assisted",
+                            "applied_reread": None}}
         envelope = {"sample_id": self.sample, "revision": 0,
                     "image_sha256": p.digest(p.local_path("pages/test-1.png")), "version": 0, "state": state}
         self.assertEqual(self.post("/api/draft", envelope, headers)[0], 200)
-        review = dict(self.review_data(), draft_version=1)
+        review = dict(self.review_data(), draft_version=1, elapsed_seconds=12,
+                      review_metrics=state["timing"])
         status, _, body = self.post("/api/review", review, headers)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["assistance_metrics"], "recorded")
@@ -345,6 +413,8 @@ class DatasetServerTests(unittest.TestCase):
         self.assertEqual(metric["missed_boards"], 0)
         self.assertEqual(metric["false_boards"], 0)
         self.assertEqual(metric["matched_boards"][0]["piece_corrections"], 0)
+        self.assertEqual(metric["schema"], "chess-ocr-review-metrics/2")
+        self.assertEqual(metric["total_active_seconds"], 12)
 
         second = self.make_second_sample("defer", "train")
         payload = {"sample_id": second, "revision": 0,
@@ -354,6 +424,24 @@ class DatasetServerTests(unittest.TestCase):
         status, _, body = self.request("GET", "/api/queue", headers={"Cookie": cookie})
         deferred = next(x for x in json.loads(body)["pages"] if x["id"] == second)
         self.assertEqual(deferred["deferred_reason"], "ambiguous")
+
+    def test_v2_timing_rejects_mismatch_bounds_and_invalid_reread_identity(self):
+        timing = {"schema": "chess-ocr-review-timing/2", "total_active_seconds": 12,
+                  "geometry_active_seconds": 3, "entry_active_seconds": 5,
+                  "verification_active_seconds": 4, "mode": "assisted",
+                  "applied_reread": None}
+        self.assertEqual(s.timing_state(timing, 12), timing)
+        invalid = (
+            {**timing, "total_active_seconds": 11},
+            {**timing, "geometry_active_seconds": 14401},
+            {**timing, "mode": "scratch", "applied_reread": {
+                "request_id": "a" * 64, "provider_id": "fenshot-rectified-labeler-v1"}},
+            {**timing, "applied_reread": {
+                "request_id": "not-a-hash", "provider_id": "fenshot-rectified-labeler-v1"}},
+        )
+        for changed in invalid:
+            with self.subTest(changed=changed), self.assertRaises(p.Invalid):
+                s.timing_state(changed, 12)
 
     def test_direct_human_acceptance_stale_submission_and_action_allowlist(self):
         cookie = self.handshake()

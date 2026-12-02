@@ -12,7 +12,8 @@ to claim lives in [scope and claims](scope-and-claims.md).
 | Term          | Meaning                                                                                                        |
 | ------------- | -------------------------------------------------------------------------------------------------------------- |
 | FENShot       | The unchanged 0.1.4 baseline used by the browser demo.                                                         |
-| v2 candidate  | A YOLOX-Nano detector plus a MobileNetV3 classifier, trained on synthetic pages.                               |
+| v2 candidate  | Historical YOLOX-Nano plus MobileNetV3 synthetic bundle; retained evidence, not the active classifier path.     |
+| ChessQ screen | A local, noncommercial evaluation of a frozen V6 Nano or Lite board recognizer on controlled inputs.            |
 | Detector      | Finds possible board regions on a full page.                                                                   |
 | Grid refiner  | Looks inside a possible region for two line families forming a regular 8-by-8 board. It rejects weak evidence. |
 | Rectification | Warps four skewed inner-grid corners into a square 768-by-768 image.                                           |
@@ -27,7 +28,7 @@ to claim lives in [scope and claims](scope-and-claims.md).
 decoded page pixels
         |
         v
-YOLOX detector -- low-score region proposals
+detector or manual exact-grid geometry -- candidate board region
         |
         v
 nine-line grid refiner -- reject if grid evidence is weak
@@ -39,24 +40,27 @@ four inner-grid corners
 768 x 768 perspective rectification
         |
         v
-64 normalized 96 x 96 square tensors
+rectified complete-board raster
         |
         v
-MobileNetV3 classifier -- 13 probabilities per square
+ChessQ candidate or FENShot control -- 13 probabilities per square
         |
         v
 editable result with original-image geometry
 ```
 
-The preprocessing, detector decoding, grid geometry, rectification, tiling, and
-probability conversion are shared between the browser worker and the detached
-dataset proposal runner. This avoids evaluating a materially different pipeline
-from the one shown in the browser.
+The detector, grid geometry and rectification remain separate from a board
+recognizer. The ChessQ screen first fixes geometry to isolate recognition, then
+tests loose crops and full pages to expose coupling with localization. Its imported
+runtime contract must be independently checked before browser integration. The
+existing synthetic v2 bundle remains available only as historical evidence.
 
-Every candidate manifest binds the exact detector and classifier hashes, tensor
-contracts, preprocessing identity, refiner source hash, thresholds, and resource
-limits. Changed bytes or changed refinement code require a new immutable
-manifest. Model files and generated manifests remain ignored local artifacts.
+The historical detector/classifier bundle manifest binds exact model hashes,
+tensor contracts, preprocessing identity, refiner source hash, thresholds and
+resource limits. Any future ChessQ screen record must bind its own artifact and
+runtime contract rather than pretending it fits that bundle schema. Changed bytes
+or changed refinement code require a new immutable record. Model files and
+generated manifests remain ignored local artifacts.
 
 A low detector score threshold produces region proposals only. Unrefined regions
 are never returned as accepted boards; a detector box is never silently treated

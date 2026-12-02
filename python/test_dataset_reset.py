@@ -71,6 +71,26 @@ class DatasetResetTests(unittest.TestCase):
         self.assertNotEqual(again["archive"], result["archive"])
         self.assertEqual(p.status()["review_decisions"], 1)
 
+    def test_reset_archives_and_clears_evaluation_seals_and_defaults(self):
+        evaluation = p.local_path("evaluation/qualification-test.json")
+        p.write_json(evaluation, {"schema": "chess-ocr-qualification-seal/1"})
+        with p.connect() as db:
+            p.set_meta(db, "qualification_seal",
+                       {"id": "test", "path": "evaluation/qualification-test.json"})
+            p.set_meta(db, "development_reference_gate",
+                       {"id": "test", "path": "evaluation/development-test.json"})
+            p.set_meta(db, "development_reference_default",
+                       {"winner": "test"})
+        result = reset.reset_dataset("START OVER")
+        archived = p.local_path(result["archive"]) / "evaluation/qualification-test.json"
+        self.assertTrue(archived.is_file())
+        self.assertFalse(p.local_path("evaluation").exists())
+        with p.connect() as db:
+            for key in ("qualification_seal", "development_reference_gate",
+                        "development_reference_default"):
+                self.assertIsNone(db.execute(
+                    "SELECT 1 FROM meta WHERE key=?", (key,)).fetchone())
+
     def test_reset_refuses_live_proposal_run(self):
         with p.connect() as db:
             db.execute("""CREATE TABLE proposal_runs(
@@ -78,6 +98,16 @@ class DatasetResetTests(unittest.TestCase):
                 created REAL NOT NULL, heartbeat REAL NOT NULL, error TEXT)""")
             db.execute("INSERT INTO proposal_runs VALUES ('run','running','{}',0,9999999999,NULL)")
         with self.assertRaisesRegex(p.Invalid, "active proposal job"):
+            reset.reset_dataset("START OVER")
+        self.assertTrue(p.local_path("pages/source-1.png").exists())
+
+    def test_reset_refuses_live_classifier_diagnostic(self):
+        with p.connect() as db:
+            db.execute("""CREATE TABLE classifier_diagnostics(
+                id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL,
+                result TEXT, created REAL NOT NULL, error TEXT)""")
+            db.execute("INSERT INTO classifier_diagnostics VALUES ('audit','running','{}',NULL,0,NULL)")
+        with self.assertRaisesRegex(p.Invalid, "active classifier diagnostic"):
             reset.reset_dataset("START OVER")
         self.assertTrue(p.local_path("pages/source-1.png").exists())
 

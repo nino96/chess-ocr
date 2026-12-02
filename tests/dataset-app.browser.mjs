@@ -111,6 +111,17 @@ finally:
     });
     await page.goto(origin);
     await page.locator(".page-card").first().waitFor();
+    const fixedLink = await context.newPage();
+    await fixedLink.goto(`${origin}/?sample=second-1`);
+    await fixedLink
+      .frameLocator("#editor")
+      .locator("#app")
+      .waitFor({ state: "visible" });
+    assert.match(
+      await fixedLink.locator("#editing").textContent(),
+      /Document 2 · page 1/,
+    );
+    await fixedLink.close();
     assert.equal(await page.locator(".page-card").count(), 3);
     await page.locator("#duplicate-workspace").waitFor({ state: "visible" });
     await page.getByText("Pair 1 of 2", { exact: true }).waitFor();
@@ -213,16 +224,100 @@ finally:
       true,
     );
     await editor
-      .getByText(/Synthetic-only test proposal 1.*human inspection/)
+      .getByText(
+        /Synthetic-only test proposal 1.*current labels were not changed/,
+      )
       .waitFor();
     assert.equal(
       await page.locator("#editor").evaluate((element) => element.inert),
       false,
     );
+    await editor
+      .getByRole("button", { name: "Apply proposal", exact: true })
+      .click();
     assert.equal(
       await editor.getByLabel("Square a8", { exact: true }).inputValue(),
       "K",
     );
+    const rereadId = "d".repeat(64);
+    await page.route("**/api/reread/start", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          schema: "chess-ocr-board-reread/1",
+          state: "starting",
+          request_id: rereadId,
+        }),
+      }),
+    );
+    await page.route(`**/api/reread/${rereadId}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ state: "complete" }),
+      }),
+    );
+    await page.route("**/api/reread/apply", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          schema: "chess-ocr-board-reread/1",
+          state: "applicable",
+          result: {
+            boardIndex: 0,
+            corners: [
+              [10, 10],
+              [150, 10],
+              [150, 150],
+              [10, 150],
+            ],
+            labels: Array(64).fill("N"),
+            probabilities: Array(64).fill(null),
+            uncertain: Array(64).fill(true),
+          },
+        }),
+      }),
+    );
+    await editor
+      .locator("#reread-labeler option")
+      .nth(1)
+      .waitFor({ state: "attached" });
+    await editor
+      .getByRole("button", { name: "Re-read this board", exact: true })
+      .click();
+    await editor
+      .getByText(/label-only proposal is ready/i, { exact: false })
+      .waitFor();
+    await editor
+      .getByRole("button", { name: "Apply re-read proposal", exact: true })
+      .click();
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector("#editor")
+          ?.contentDocument?.querySelector('[aria-label="Square a8"]')
+          ?.value === "N",
+    );
+    assert.equal(
+      await editor.getByLabel("Square a8", { exact: true }).inputValue(),
+      "N",
+    );
+    assert.equal(
+      await editor
+        .getByLabel("I am a human reviewer", { exact: true })
+        .isChecked(),
+      false,
+    );
+    await editor.getByRole("button", { name: "Undo", exact: true }).click();
+    assert.equal(
+      await editor.getByLabel("Square a8", { exact: true }).inputValue(),
+      "K",
+    );
+    await page.unroute("**/api/reread/start");
+    await page.unroute(`**/api/reread/${rereadId}`);
+    await page.unroute("**/api/reread/apply");
     assert.equal(
       await editor
         .getByLabel("I am a human reviewer", { exact: true })
@@ -237,8 +332,17 @@ finally:
       .getByRole("button", { name: "Generate model proposal", exact: true })
       .click();
     await editor
-      .getByText(/Synthetic-only test proposal 2.*human inspection/)
+      .getByText(
+        /Synthetic-only test proposal 2.*current labels were not changed/,
+      )
       .waitFor();
+    assert.equal(
+      await editor.getByLabel("Square b8", { exact: true }).inputValue(),
+      "Q",
+    );
+    await editor
+      .getByRole("button", { name: "Use proposed board 1", exact: true })
+      .click();
     assert.equal(
       await editor.getByLabel("Square b8", { exact: true }).inputValue(),
       ".",
@@ -254,8 +358,14 @@ finally:
     await editor
       .getByLabel("Reviewer identity", { exact: true })
       .fill("owner-test");
+    await editor
+      .getByLabel("Orientation", { exact: true })
+      .selectOption("white-bottom");
     await editor.getByLabel("I am a human reviewer", { exact: true }).check();
     await page.getByText("Draft saved on GX10", { exact: true }).waitFor();
+    const totalBeforeReload = Number(
+      await editor.locator("#elapsed").textContent(),
+    );
     await page.reload();
     await page.locator(".page-card").first().click();
     editor = page.frameLocator("#editor");
@@ -269,6 +379,10 @@ finally:
         .getByLabel("Reviewer identity", { exact: true })
         .inputValue(),
       "owner-test",
+    );
+    assert.ok(
+      Number(await editor.locator("#elapsed").textContent()) >=
+        totalBeforeReload,
     );
 
     const other = await context.newPage();

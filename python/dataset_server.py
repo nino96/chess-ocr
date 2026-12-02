@@ -30,6 +30,7 @@ MAX_DUPLICATE_IMAGE_BYTES = p.MAX_PIXELS * 4
 
 
 def initialize():
+    p.initialize()
     with p.connect() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS web_drafts(
             sample TEXT PRIMARY KEY REFERENCES samples(id), revision INTEGER NOT NULL,
@@ -47,6 +48,11 @@ def sample_row(db, sample_id):
     row = db.execute("SELECT * FROM samples WHERE id=? AND source NOT IN (SELECT source FROM exclusions)",
                      (sample_id,)).fetchone()
     p.require(row is not None, "page unavailable")
+    split = db.execute("SELECT json_extract(body,'$.split') FROM sources WHERE id=?",
+                       (row["source"],)).fetchone()[0]
+    p.require(not (split == "qualification" and
+                  db.execute("SELECT 1 FROM meta WHERE key='qualification_seal'").fetchone()),
+              "qualification is sealed")
     return row
 
 
@@ -101,7 +107,10 @@ def duplicate_image(sample_id):
 def draft_state(value):
     basic = {"boards", "kind", "reviewer", "human", "complete", "elapsed_seconds"}
     extension = {"proposal_base", "proposal_run", "touched"}
-    p.require(isinstance(value, dict) and frozenset(value) in {frozenset(basic), frozenset(basic | extension)}, "invalid draft")
+    timing_key = {"timing"}
+    p.require(isinstance(value, dict) and frozenset(value) in {
+        frozenset(basic), frozenset(basic | extension),
+        frozenset(basic | extension | timing_key)}, "invalid draft")
     p.require(value["kind"] in {"boards", "negative", "partial", "unsupported"}, "invalid page kind")
     p.require(isinstance(value["reviewer"], str) and len(value["reviewer"]) <= 80, "invalid reviewer")
     p.require(type(value["human"]) is bool and type(value["complete"]) is bool, "invalid declarations")
@@ -131,6 +140,34 @@ def draft_state(value):
         for records in touched.values():
             p.require(isinstance(records,list) and len(records) <= 4096
                       and all(isinstance(x,str) and 0 < len(x) <= 40 for x in records), "invalid draft touch record")
+    if "timing" in value:
+        timing_state(value["timing"], value["elapsed_seconds"])
+    return value
+
+
+def timing_state(value, elapsed_seconds):
+    expected = {"schema", "total_active_seconds", "geometry_active_seconds",
+                "entry_active_seconds", "verification_active_seconds", "mode",
+                "applied_reread"}
+    p.require(isinstance(value, dict) and set(value) == expected
+              and value["schema"] == "chess-ocr-review-timing/2"
+              and value["mode"] in {"scratch", "assisted"}, "invalid review timing")
+    for key in ("total_active_seconds", "geometry_active_seconds",
+                "entry_active_seconds", "verification_active_seconds"):
+        p.require(type(value[key]) in (int, float) and 0 <= value[key] <= 14400,
+                  "invalid review timing")
+    p.require(abs(value["total_active_seconds"] - elapsed_seconds) <= 0.01,
+              "review timing total mismatch")
+    applied = value["applied_reread"]
+    if applied is not None:
+        p.require(isinstance(applied, dict) and set(applied) == {"request_id", "provider_id"}
+                  and isinstance(applied["request_id"], str)
+                  and len(applied["request_id"]) == 64
+                  and all(char in "0123456789abcdef" for char in applied["request_id"])
+                  and isinstance(applied["provider_id"], str), "invalid applied re-read identity")
+        p.token(applied["provider_id"])
+    p.require(value["mode"] == "assisted" or applied is None,
+              "scratch timing cannot name a re-read")
     return value
 
 
@@ -156,9 +193,12 @@ def save_draft(data):
 
 def queue(candidate=None):
     with p.connect() as db:
+        sealed = bool(db.execute("SELECT 1 FROM meta WHERE key='qualification_seal'").fetchone())
         sources = []
         for number, row in enumerate(db.execute("SELECT id,body FROM sources WHERE id NOT IN (SELECT source FROM exclusions) ORDER BY id"), 1):
             body = json.loads(row["body"])
+            if sealed and body["split"] == "qualification":
+                continue
             sources.append({"id": row["id"], "label": f"Document {number}", "split": body["split"], "selected_pages": len(body["pages"])})
         pages = [dict(r) for r in db.execute("""SELECT s.id,s.source,s.page,s.revision,s.accepted,
                 CASE WHEN d.sample IS NULL THEN 0 ELSE 1 END AS draft,
@@ -168,7 +208,9 @@ def queue(candidate=None):
                  AND pr.sample_revision=s.revision AND pr.image_sha=s.sha) AS proposal_count,
                 COALESCE(json_extract(d.body,'$.kind'),json_extract(s.annotation,'$.kind')) AS review_state
                 FROM samples s LEFT JOIN web_drafts d ON s.id=d.sample AND s.revision=d.revision
-                WHERE s.source NOT IN (SELECT source FROM exclusions) ORDER BY s.source,s.page""")]
+                WHERE s.source NOT IN (SELECT source FROM exclusions)
+                AND (?=0 OR json_extract((SELECT body FROM sources WHERE id=s.source),'$.split')!='qualification')
+                ORDER BY s.source,s.page""", (int(sealed),))]
         # Same-split candidates are retained and reported by pipeline status/audits.
         # The dashboard queue is reserved for cross-split leakage investigation.
         duplicates = [dict(r) for r in db.execute("""SELECT d.* FROM duplicates d
@@ -178,6 +220,9 @@ def queue(candidate=None):
             AND a.source NOT IN (SELECT source FROM exclusions)
             AND b.source NOT IN (SELECT source FROM exclusions)
             ORDER BY d.a,d.b""")]
+        visible = {page["id"] for page in pages}
+        duplicates = [pair for pair in duplicates
+                      if pair["a"] in visible and pair["b"] in visible]
     return {"schema": "chess-ocr-dataset-app/1", "sources": sources, "pages": pages,
             "duplicates": duplicates, "status": p.status(),
             "proposal_status": proposals.status(),
@@ -190,6 +235,11 @@ def candidate_proposal(data, candidate):
               "invalid candidate request")
     with p.connect() as db:
         row = sample_row(db, data["sample_id"])
+        split = db.execute("SELECT json_extract(body,'$.split') FROM sources WHERE id=?",
+                           (row["source"],)).fetchone()[0]
+        p.require(row["id"] not in proposals._reference_sample_ids(db),
+                  "frozen reference-first pages cannot receive model proposals")
+    p.require(split in {"train", "dev"}, "candidate proposals are forbidden on qualification")
     p.require(type(data["revision"]) is int and data["revision"] == row["revision"]
               and data["image_sha256"] == row["sha"], "page changed; reload before proposing")
     path = p.local_path(row["image"])
@@ -206,7 +256,8 @@ def candidate_proposal(data, candidate):
               and result["model"] == candidate.public_identity, "invalid candidate result")
     if result["boards"]:
         p.annotation_validate({"kind": "boards", "complete_page": True,
-                               "boards": result["boards"]}, row["width"], row["height"])
+                               "boards": result["boards"]}, row["width"], row["height"],
+                              allow_unknown_orientation=True)
     return {"schema": "chess-ocr-dataset-candidate/1", **result}
 
 
@@ -271,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
         if write:
             p.require(self.headers.get("Origin") == "http://" + host
                       and self.headers.get("X-Dataset-Request") == "1", "same-origin request required")
-        if self.path != "/" or write:
+        if urllib.parse.urlsplit(self.path).path != "/" or write:
             cookie = SimpleCookie()
             cookie.load(self.headers.get("Cookie", ""))
             p.require("dataset_session" in cookie and secrets.compare_digest(cookie["dataset_session"].value, self.server.session), "open the app to start a session")
@@ -280,7 +331,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.guard()
             route = urllib.parse.urlsplit(self.path)
-            if self.path == "/":
+            if route.path == "/":
+                query = urllib.parse.parse_qs(route.query, strict_parsing=True, max_num_fields=1)
+                p.require(not query or set(query) == {"sample"}, "invalid review link")
+                if query:
+                    p.token(query["sample"][0])
                 self.reply(200, UI.read_bytes(), "text/html; charset=utf-8", cookie=True)
             elif self.path == "/app.js":
                 self.reply(200, SCRIPT.read_bytes(), "text/javascript; charset=utf-8")
@@ -292,6 +347,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, proposals.providers())
             elif self.path == "/api/proposals/status":
                 self.reply(200, proposals.status())
+            elif route.path.startswith("/api/reread/"):
+                self.reply(200, proposals.board_reread_status(
+                    route.path.removeprefix("/api/reread/")))
             elif route.path.startswith("/api/proposals/"):
                 self.reply(200, proposals.sample_results(route.path.removeprefix("/api/proposals/")))
             elif route.path.startswith("/review/"):
@@ -338,6 +396,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = save_draft(data)
             elif self.path == "/api/review":
                 version = data.pop("draft_version", None)
+                local_metrics = data.pop("review_metrics", None)
+                if local_metrics is not None:
+                    local_metrics = timing_state(local_metrics, data.get("elapsed_seconds"))
                 def check_current(db):
                     sample_row(db, data["sample_id"])
                     draft = db.execute("SELECT version FROM web_drafts WHERE sample=?", (data["sample_id"],)).fetchone()
@@ -347,7 +408,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     proposals.record_review_metrics(
                         data["sample_id"], data["reviewer"].strip(),
-                        {"boards": data["boards"]}, data["elapsed_seconds"])
+                        {"boards": data["boards"]}, data["elapsed_seconds"],
+                        local_metrics)
                     result["assistance_metrics"] = "recorded"
                 except p.Invalid:
                     # Truth was already committed. A metrics problem must not turn
@@ -379,6 +441,11 @@ class Handler(BaseHTTPRequestHandler):
                           and isinstance(data["reviewer"], str) and 0 < len(data["reviewer"].strip()) <= 80
                           and type(data["pages_per_pdf"]) is int and 1 <= data["pages_per_pdf"] <= 2000, "complete ingestion declarations")
                 result = p.ingest(argparse.Namespace(**data))
+            elif self.path == "/api/extend":
+                p.require(set(data) == {"source", "pages"}
+                          and isinstance(data["source"], str)
+                          and isinstance(data["pages"], str), "invalid extension request")
+                result = p.extend_source(data["source"], data["pages"])
             elif self.path == "/api/duplicate":
                 p.require(set(data) == {"a", "b", "decision"}, "invalid duplicate decision")
                 result = p.resolve_duplicate(data["a"], data["b"], data["decision"])
@@ -394,6 +461,13 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/proposals/stop":
                 p.require(not data, "proposal stop takes no fields")
                 result = proposals.stop()
+            elif self.path == "/api/reread/start":
+                result = proposals.create_board_reread(data)
+            elif self.path == "/api/reread/cancel":
+                p.require(set(data) == {"request_id"}, "invalid board re-read cancellation")
+                result = proposals.cancel_board_reread(data["request_id"])
+            elif self.path == "/api/reread/apply":
+                result = proposals.apply_board_reread(data)
             elif self.path == "/api/defer":
                 result = proposals.defer(data)
             else:

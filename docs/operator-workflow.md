@@ -86,22 +86,22 @@ Equivalent CLI commands for local PDFs:
 For your own PDFs, place only one related family in `work/dataset/inbox/` and run:
 
 ```sh
-pnpm run dataset ingest --group family-a --reviewer owner --approve-local-use --pages-per-pdf 5
+pnpm run dataset ingest --group family-a --reviewer owner --approve-local-use --pages-per-pdf 12
 pnpm run dataset start
 ```
 
 The first command records your authorization for local training use, hashes the
-files, copies them into managed storage and queues up to five uniformly spaced
+files, copies them into managed storage and queues up to twelve uniformly spaced
 pages per PDF. Use `--split dev` only when that family's evaluation assignment
 has been chosen before ingestion. The same command handles every PDF currently
 in the inbox, so remove processed inbox copies before staging another family;
 the managed originals remain. Owning a PDF does not by itself establish use rights.
 
-The page count is an initial sampling choice, not a diagram count. Select it
-before admission: the current implementation cannot extend an admitted book's
-page selection. Larger collection from the same book needs an implemented and
-tested append-only page-extension workflow; changing IDs or editing SQLite to
-work around this would lose the intended provenance guarantees.
+The page count is an initial sampling choice, not a diagram count. If human review
+shows useful yield or a missing condition, the dashboard or
+`pnpm run dataset extend SOURCE_ID --pages LIST` adds exactly 12 explicit new
+pages, up to 48 for that source. The selection and source record histories remain
+append-only; never change IDs or edit SQLite to extend a source.
 
 For reviewed public inputs, the agent prepares the local pinned manifest and
 rights evidence, then uses `pnpm run dataset add LOCAL_MANIFEST_FILE`. You do not
@@ -168,9 +168,8 @@ that existing inbox. Under **Proposal run controls**, choose localization and
 label providers separately, select an
 authorized nonqualification train/dev scope, and start a bounded proposal run.
 Use **Stop proposals** independently of
-the acquisition **Stop job**; `Ctrl+C` stops only the web app. Rendering uses the
-same writer lock as draft saves, so stop the job
-and choose **Retry saving draft** if a save is temporarily blocked.
+the acquisition **Stop job**; `Ctrl+C` stops only the web app. Rendering and
+review can overlap; short transactions preserve draft and review consistency.
 
 **Start over** is a deliberate reset, not routine cleanup: it requires typing
 `START OVER`, archives managed state under ignored `work/dataset/archives/`, keeps
@@ -195,13 +194,24 @@ comparison review; a zero-error tiny batch is not a quality guarantee.
 
 ### Assisted-review behavior
 
-A valid proposal autofills only a new untouched draft. If you have edited the
-page, switching the proposal pair keeps those edits and draws the candidate as a
-comparison overlay. **Use proposed board** is an explicit replacement; edited
-boards require confirmation and Undo remains available. Yellow squares have
-uncertain or missing provider evidence, not permission to skip confident squares.
-Use the optional five-minute session for a short correction batch, or defer with
-the closest bounded reason. Neither action auto-accepts a page.
+Choose **Start empty** to annotate from scratch or **Apply proposal** to use the
+loaded candidate. Scratch is the default and a proposal never autofills the
+draft. If you have edited the page, switching the proposal pair keeps those edits
+and draws the candidate as a comparison overlay. **Use proposed board** is an
+explicit replacement; edited boards require confirmation and Undo remains
+available. Yellow squares have uncertain or missing provider evidence, not
+permission to skip confident squares. Use the optional five-minute session for a
+short correction batch, or defer with the closest bounded reason. Neither action
+auto-accepts a page.
+
+The selected-board workspace includes a full 8×8 grid overlay, numbered drag
+handles, corner keyboard nudging, Fit and image-edge actions, a clickable and
+touchable rectified source board, direct piece-key entry with advance, arrow and
+Space navigation, accessible selects and collapsible numeric geometry.
+After correcting a valid grid, **Re-read this board** may generate a label-only
+proposal on that exact geometry. Applying it is explicit and undoable, preserves
+total active time, and clears the human declarations and current verification pass
+until all squares are inspected again. It is unavailable for qualification.
 
 The agent uses only a small classical/FENShot smoke screen to validate the
 diagnostic path. Once the issue #3 adapter is merged, the meaningful identical-input
@@ -212,12 +222,10 @@ commands and the provider boundary are in [assisted dataset review](assisted-rev
 
 ## 5. Decide the larger collection budget
 
-Automatic board proposals and piece-label prefilling are implemented framework
-work. The
-[recorded decision](decisions/2026-09-06-automatic-annotation-proposals.md)
-keeps FENShot as baseline and classical localization as a diagnostic. The
-still-pending promotion comparison is the issue #3 model versus FENShot. The agent
-owns running and reporting it; your role is the agreed short independent review.
+Optional board proposals and piece-label assistance are framework work. Follow
+the [current sequence](../PLAN.md#ownership-and-minimal-sequence): screen ChessQ
+on reviewed grids while source-diverse data and grid-refinement work proceed.
+Detector training requires its own measured rationale, frozen data and budget.
 
 After the first review batch, the agent should bring you a concrete proposal with:
 
@@ -250,11 +258,11 @@ qualification groups. These counts are hypotheses for useful learning, not proof
 of recognition quality. Dataset delivery also needs reviewed lineage, adequate
 coverage, sound geometry and independent truth checks.
 
-Continue acquisition/review in batches while tracking missing appearances. An
-expanded budget alone does not implement source extension, proposal-comparison
-evidence, verified per-board coverage or qualification freezing. Those outstanding
-features need implementation and validation as appropriate; proposal tooling and
-synthetic generation are already implemented but do not satisfy those outcomes.
+Continue acquisition/review in batches while tracking missing appearances.
+Append-only source extension, exact-grid label assistance and qualification
+sealing are implemented, but their existence does not provide reviewed sources,
+verified per-board coverage or the required human evidence. Synthetic generation
+also does not satisfy those outcomes.
 
 When the active tranche is reviewed and duplicate blockers are resolved:
 

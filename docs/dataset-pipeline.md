@@ -90,6 +90,14 @@ Put only PDFs you intend to contribute in `work/dataset/inbox/`. The command doe
 not inspect other folders, recurse into subfolders, extract archives, or upload.
 Filenames are not used as dataset identities. The original inbox copies remain.
 
+For planning only, hash the direct PDF entries without opening their contents or
+admitting them. The ignored mode-0600 report uses generic hash-derived IDs and
+marks unadmitted training permission and lineage as unknown:
+
+```sh
+pnpm run dataset plan-private-intake
+```
+
 ```sh
 pnpm run dataset ingest --group my-book-family --reviewer owner --approve-local-use --pages-per-pdf 40
 pnpm run dataset start
@@ -110,11 +118,21 @@ same group even in later invocations. Unknown groups are explicitly unverified
 and cannot be ingested directly as qualification. Human artwork review is still
 needed before reporting verified independence.
 
-By default, this selects up to 40 uniformly spaced pages across each PDF, without
-consulting any detector. Use `--pages-per-pdf` to choose a larger bounded initial
-sample. Source records and page selections are immutable; extending an already
-admitted book's selection is not yet supported. Plan the selection before ingest.
-This is a page sample, not automatic discovery of all diagrams in a book.
+By default, ingestion selects uniformly spaced pages across each PDF without
+consulting any detector. For the diversified tranche, start a component with 12
+pages. When human review shows useful diagram yield or a missing condition, add
+one explicit 12-page increment, up to 48 pages for that source:
+
+```sh
+pnpm run dataset extend SOURCE_ID --pages 13-24
+pnpm run dataset start
+```
+
+Extension is append-only and idempotent. It retains source identity, split and
+provenance, records the prior and new record hashes in source history, rejects
+duplicate or out-of-range selections, and queues only newly selected pages. The
+same action is available in the dashboard. This remains a page sample, not
+automatic discovery of all diagrams in a book.
 
 The worker renders only selected pages (maximum dimension 2400), preserving the
 PDF original locally. Original image sources retain their encoded raster
@@ -134,11 +152,13 @@ pnpm run dataset retry 7 --after-repair  # one additional attempt after addressi
 pnpm run dataset start
 ```
 
-`run` is the foreground equivalent of `start`. One writer lock covers acquisition,
-ingestion, review imports and export. Status/stop remain available. Decoder child
-processes inherit the lock, so a crashed supervisor cannot start an overlapping
-attempt while its child still runs. Attempts have CPU/memory/file-size/wall-time
-limits; failed descendants are killed. Downloads are atomic and hash-checked,
+`run` is the foreground equivalent of `start`. A dedicated supervisor lock keeps
+acquisition/export workers exclusive, while short writer transactions allow
+dashboard draft saves and human review decisions during rendering. Decoder child
+processes inherit the supervisor lock, so a crashed supervisor cannot start an
+overlapping attempt while its child still runs. Reset and export still require an
+exclusive boundary. Attempts have CPU/memory/file-size/wall-time limits; failed
+descendants are killed. Downloads are atomic and hash-checked,
 with bounded retries/backoff (three initial attempts). Partial downloads restart
 from byte zero under a new reservation; HTTP range resumption is not assumed.
 
@@ -179,6 +199,15 @@ configured local candidate can create an editable on-demand proposal, but cannot
 accept a page or set either human declaration; see
 [local candidate testing](local-candidate.md).
 
+The geometry workspace includes a full 8×8 overlay, numbered draggable handles,
+**Set four corners**, **Use image edges**, and **Fit**. Press `1`–`4` to select a
+corner, use the arrow keys to move it one image pixel, and hold Shift for ten
+pixels. The rectified 8×8 source board supports click and touch selection, arrow
+navigation, piece-key entry followed by automatic advance, and Space to advance
+unchanged. The accessible square selects and numeric corner fields remain
+available. These are editing conveniences only: every board and all 64 squares
+still require human inspection.
+
 ### Assisted proposals
 
 The dashboard has separate localizer and labeler selectors, and the same providers
@@ -187,10 +216,10 @@ prefill and draft-preservation rules, manifests, schemas, the issue #3 integrati
 boundary and the metric definitions are all specified once in
 [assisted dataset review](assisted-review.md); the commands live there too.
 
-One pipeline-specific consequence: the web app and the acquisition/export worker
-share a single writer lock, so active rendering can temporarily block a draft
-save. Use **Stop job** for the worker — `Ctrl+C` stops only the web app — then
-choose **Retry saving draft**; your browser draft remains available for that retry.
+Rendering and review use separate supervisor/short-transaction locks, so autosave
+can proceed while acquisition is active. Use **Stop job** only to stop acquisition;
+`Ctrl+C` stops only the web app. A rare failed save remains in the browser and can
+be retried with **Retry saving draft**.
 
 ## Optional standalone HTML fallback
 
@@ -211,10 +240,43 @@ one self-attested human review of the pixels accepts a matching annotation, and
 corrections create a new revision needing a human review of that revision.
 
 All labels are image-relative row-major; `.` is empty, uppercase white, lowercase
-black. Orientation may remain unknown. Page kind and complete-page review are
-required. A page with incomplete/unsupported diagrams must be marked partial or
-unsupported; it is excluded from detector training rather than exported as an
-unlabelled negative. No missing side-to-move or other FEN fields are fabricated.
+black. Drafts and proposals may keep orientation unknown, but every submitted
+board requires `white-bottom` or `black-bottom`. The browser selects the first
+unresolved board and focuses its orientation control. Negative, partial, and
+unsupported pages have no board orientation to declare. Page kind and
+complete-page review are required. A page with incomplete/unsupported diagrams
+must be marked partial or unsupported; it is excluded from detector training
+rather than exported as an unlabelled negative. No missing side-to-move or other
+FEN fields are fabricated.
+
+### Six-page private DEV reference gate
+
+For the fixed reference-first comparison, ingest the three reviewed private DEV
+components separately with 12 uniformly selected pages each. Keep unrelated or
+not-yet-admitted PDFs outside the inbox during each invocation. Inspect the
+rendered pages without recognition, choose the first two suitable diagram pages
+from each component, and freeze exactly those six pristine samples:
+
+```sh
+pnpm run dataset proposals freeze-dev-reference SAMPLE_1 SAMPLE_2 SAMPLE_3 SAMPLE_4 SAMPLE_5 SAMPLE_6
+pnpm run dataset proposals dev-reference-status
+pnpm run dataset serve --port 8766
+```
+
+The freeze command returns six `/?sample=...` paths. Append each path to the
+loopback dashboard origin for a fixed review link. It requires exactly two pages
+from each of three declared lineage components, verifies current page/source
+hashes, rejects TRAIN or qualification membership and cross-split lineage, and
+rejects any prior review, draft, provider run, result, or board re-read. Frozen
+reference pages are then excluded from detached proposal jobs, configured local
+candidate proposals, and `Re-read this board`.
+
+Review and accept all six manually. Each complete board needs exact four-corner
+geometry, a selected orientation, and 64 checked squares. The membership record,
+comparison evidence, provider default, page pixels, private identities, and hashes
+remain under ignored `work/dataset/`; `dataset validate` checks the frozen record's
+integrity. This is a small development gate, not the full DEV collection and not
+qualification.
 
 Imports check the original image hash and current revision. Late/stale reviews
 are rejected, accepted edits are never overwritten, and all imported decisions
@@ -284,6 +346,19 @@ but leave the active review/export set. This decision is recorded permanently;
 there is no automatic reassignment into another split. Inspect any other sources
 with potentially shared artwork before claiming the remaining splits independent.
 
+After at least 100 qualification boards from three reviewed independent components
+have been accepted without provider results, seal their membership, page hashes,
+annotations and review-history hashes locally:
+
+```sh
+pnpm run dataset seal-qualification
+```
+
+The ignored seal is integrity-checked by validation. Sealed qualification pages
+disappear from review/proposal queues and remain excluded from export. Do not seal
+until the assigned human qualification review is complete; the action is a freeze,
+not a repair tool.
+
 ## Validation and export
 
 ```sh
@@ -331,6 +406,7 @@ not an aggregate tile score or source count alone.
 
 ```sh
 work/dataset-venv/bin/python -m unittest python/test_dataset_pipeline.py python/test_dataset_reset.py python/test_dataset_server.py python/test_dataset_proposals.py
+work/dataset-venv/bin/python python/dataset_scale_gate.py  # requires loopback sockets
 pnpm run check
 pnpm test
 pnpm run build

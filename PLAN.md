@@ -21,6 +21,27 @@ by a proposed architecture. Maintain the assigned issue's explicit budget.
    backend and deployment guide; full offline success is not a dependency when
    measured limits justify the fallback. Cloud spending/exposure requires approval.
 
+The next sequence is:
+
+1. Review and pin a ChessQ V6 Nano artifact and its license, contract and resource
+   reservation. Prepare a local paired screen using eligible human-reviewed grids.
+2. Compare Nano with unchanged FENShot on the same exact grids, then assess
+   label-preserving loose crops. Consider Lite only if Nano's measured errors
+   justify a bounded second screen. Record the result and browser compatibility.
+3. In parallel, #2 builds source-diverse real and synthetic data, including
+   small and multiple boards, negatives and partial pages. #18 addresses grid
+   refinement and proposal diagnostics. Evaluate the existing detector with a
+   fixed recognizer; propose detector training only with a frozen dataset, recipe
+   and budget justified by measured gaps.
+4. Combine the selected recognizer, detector and grid refiner. Compare original
+   full pages against unchanged FENShot, separating detection and piece errors.
+5. Freeze the candidate and evaluate untouched qualification data, then hand off
+   a qualifying contract to chess-reader for integration and device gates.
+
+Each step reports its own evidence; a promising crop screen does not establish
+full-page recognition. Private evaluation inputs remain local and do not become
+training data without explicit approval.
+
 The reader application remains elsewhere. This repo owns recognition, data,
 training/evaluation, export and a small demo. Use one backend-neutral response:
 original-image board geometry, 64 image-relative pieces/probabilities, orientation
@@ -33,24 +54,26 @@ Do not manufacture unobservable FEN state or correct printed diagrams for legali
 | ------------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Browser board detector               | COCO-pretrained YOLOX-Nano                   | A rectangle is not yet the exact inner playing grid                                          |
 | Alternative browser board detector   | Classical computer vision and grid geometry  | Cheap diagnostic and fallback given only a small smoke screen; not a promotion contender     |
-| Browser square classifier            | `timm/mobilenetv3_small_100.lamb_in1k`       | ImageNet features, not pretrained chess knowledge                                            |
+| Candidate board recognizer           | ChessQ V6 Nano, then Lite if needed          | Noncommercial local screen only; recognizes a tightly cropped board, not pages              |
 | Fixed control                        | Shipped FENShot 0.1.4, exact artifact review | Baseline to beat, not the architecture we must rescue                                        |
 | Optional server recognizer           | RF-DETR Small                                | Must improve measured accuracy or serve a stated runtime purpose                             |
-| Additional GB10 evaluation candidate | ChessQueries ViT-L/14 + square-query decoder | Unvalidated on printed pages; one bounded #4 screen under noncommercial terms, not a backend |
+| Deferred historical classifier path  | `timm/mobilenetv3_small_100.lamb_in1k`       | Preserve its evidence and recipe; do not start it unless the ChessQ screen gives a reason   |
 
-Acquire exact native training weights after provenance review, preserve them
-locally, and train new task heads. Pin every revision/hash/dependency. Do not
-reconstruct an inference ONNX when a legitimate native checkpoint is available.
-Native forward equivalence, trainability and good transfer are different claims.
+Admit exact candidate artifacts only after provenance review and preserve them
+locally. Pin every revision/hash/dependency. Training new task heads is deferred
+until the ChessQ screen and real-data evidence identify a reason; native forward
+equivalence, trainability and good transfer are different claims.
 
-YOLOX-Nano is a small established detector with documented ONNX deployment;
-MobileNetV3 is a standard compact backbone. Proposed initial classifier input is
-96×96 RGB with model-appropriate normalization, rather than 32×32 grayscale.
-That resolution differs from the ImageNet checkpoint and must be measured.
-Neither model's benchmark numbers establish chess performance or WASM speed.
+YOLOX-Nano is a small established detector with documented ONNX deployment.
+ChessQ Nano is screened first because its published interface is intended for a
+tight complete-board crop; Lite is a second screen only when Nano's measured
+failure indicates that its larger input could address it. Treat the published
+V6 artifact contracts, orientation behavior, preprocessing and WASM compatibility
+as hypotheses to verify locally, not as an implementation specification. Neither
+provider metrics nor Lichess adoption establish printed-page performance.
 
 Use page/selection -> candidate boards -> inner-grid refinement/rectification
--> square classifier -> editable uncertainty. Exclude coordinates/borders from
+-> board recognizer -> editable uncertainty. Exclude coordinates/borders from
 grid bounds. Handle limited scan rotation/skew; reject unsupported geometry.
 Small page diagrams may require bounded overlapping page crops/scales. Measure
 both misses and the extra latency. Do not preprocess whole books.
@@ -74,7 +97,8 @@ Primary references (verify exact artifacts at acquisition):
 
 - [YOLOX model table and license](https://github.com/Megvii-BaseDetection/YOLOX)
 - [YOLOX ONNX deployment](https://yolox.readthedocs.io/en/latest/demo/onnx_readme.html)
-- [MobileNet checkpoint card](https://huggingface.co/timm/mobilenetv3_small_100.lamb_in1k)
+- [ChessQ Lite/Nano model card](https://huggingface.co/joelseytre/chessq-lite)
+- [ChessQueries portable integration notes](https://github.com/JSeytre/chessqueries/blob/main/chessqueries/PORTABLE.md)
 - [ONNX Runtime Web deployment](https://onnxruntime.ai/docs/tutorials/web/deploy.html)
 - [RF-DETR model/license variants](https://github.com/roboflow/rf-detr)
 
@@ -91,6 +115,12 @@ groups, with initially >=3 development and >=3 reserved qualification groups and
 about 100 reviewed boards in each where available. Those exploratory counts are
 not qualification guarantees. Missing independence is not solved by more pages.
 Begin substantive #3 training on the accepted tranche while collection continues.
+
+The current private DEV intake begins with the fixed six-page reference-first gate
+in [the reviewed decision](docs/decisions/2026-09-10-private-dev-reference-gate.md):
+two provider-free human references from each of three components select only the
+local exact-grid annotation helper. This small gate neither replaces the larger
+development membership nor promotes a recognition model.
 
 Retain the larger reference target: 1,200 train / 240 development / 240 frozen
 qualification / 120 clean regression. Any amendment must be explicit, prospective
@@ -170,10 +200,10 @@ or degraded exposure, with capped source repetition. This is a hypothesis to
 freeze, not a universal optimum. Do not repeat a 12-board group seven times per
 epoch solely to equalize it with 84 boards. Record effective class/source weights.
 
-Train the new classifier head first, then lower-LR later backbone blocks; explicitly
-control BN statistics and regularization. Inspect gradients, labels and tiny-set
-fit before a substantive run. Native checkpoints avoid lost optimizer/BN state
-assumptions, but ImageNet transfer may still fail; keep the FENShot baseline.
+Use the imported recognizer unchanged during its screen. Do not fine-tune it or
+let its output choose labels, sources or splits. A later training proposal may
+select a classifier only after the screen, model-artifact admission and real-data
+evidence identify a concrete gap. Keep FENShot unchanged as the paired control.
 
 Freeze meaningful update counts/schedule, data/code/model hashes, seed(s), sampling,
 optimizer, augmentation, selection, confidence and resource reservations before

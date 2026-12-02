@@ -131,6 +131,21 @@ Initial suballocations within those totals:
 | Real acquisition increment    | Up to 12 newly reviewed source families and 500 selected pages initially; source/lineage decisions before download; later increments by measured coverage benefit within global limits |
 | Proposal comparison           | One bounded identical-input screen, up to 100 non-qualification pages, 2 CPU hours; assess misses and review-time benefit, not just confidence                                         |
 
+2026-09-10 private DEV reference gate: the three 12-page render increments and
+six human reviews use the existing real-acquisition and review ceilings. The
+exact-grid FENShot/v2 comparison stays inside the existing two-hour proposal
+comparison allocation, reserves 45 CPU seconds for each provider-board attempt,
+and stops above 64 accepted boards or 7,200 reserved seconds. Failed, cancelled,
+and timed-out attempts remain charged. This adds no GPU, paid-service, cloud,
+qualification, publication, or overall ceiling increase.
+
+2026-09-11 classifier-only TRAIN diagnostic: reserve 45 CPU seconds per exact-grid
+FENShot board attempt, capped at 64 accepted public TRAIN boards and 2,880 seconds
+within the existing proposal-comparison and dataset ceilings. Reuse an unchanged
+completed identity rather than charging it again. This allocation does not run a
+localizer or detector, access DEV or qualification, start synthetic generation,
+initialize a GPU, or authorize a classifier launch.
+
 Issue #3 may reserve up to **8 local GB10 GPU hours** for one frozen synthetic
 bootstrap schedule plus its recovery check and bounded diagnosis, under this owner
 approval. The 2026-09-07 owner update permits that schedule to train both the

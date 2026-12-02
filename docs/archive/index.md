@@ -18,6 +18,7 @@ gitignored: local-only evidence, not reproducible from this repository.
 
 | Date | Record | What it is |
 | ---------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| 2026-09-11 | [Classifier-only prelaunch record](classifier-prelaunch-2026-09-11.md) | Scratch-first review delivery, TRAIN exact-grid classifier errors, rights and data blockers, and stopped prelaunch evidence. |
 | 2026-09-08 | [V2 evaluation work — PRs #10 and #11](v2-evaluation-changelog-2026-09-08.md) | Changelog for the two pull requests that corrected the v2 audit and made the frozen candidate browser-testable. |
 | 2026-09-07 | [Assisted-review bounded diagnostic smoke](assisted-review-smoke-2026-09-07.md) | Four-page TRAIN smoke of FENShot and classical localization; negative for both, plus the manifest-hash migration note. |
 | 2026-09-07 | [Dataset session-bootstrap prompt](dataset-next-session-2026-09-07.md) | A stale prompt for continuing dataset work in a fresh session; superseded, self-contradictory, machine-specific. |

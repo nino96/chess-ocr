@@ -104,6 +104,12 @@ is uncalibrated, automatic detection returns at most one axis-aligned board, and
 manual selection does not demonstrate automatic localization. Unsupported skew,
 misses and source diversity remain real limitations.
 
+The next local evaluation candidate is ChessQ V6 under its noncommercial terms.
+It is not integrated or promoted: FENShot remains the default until a pinned
+artifact passes paired exact-grid, loose-crop, full-page and browser-WASM gates.
+ChessQ does not solve multiple-board detection, so real diverse detector data and
+grid refinement remain separate work.
+
 [Reuse review](docs/provenance/reuse.md) records the chess-reader components and
 evidence used here. [Artifact review](docs/provenance/artifacts.md) preserves
 third-party attribution and exact hashes. Original repository source is licensed

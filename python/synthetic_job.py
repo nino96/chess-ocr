@@ -27,14 +27,24 @@ CODE = ["scripts/synthetic-render.mjs", "python/synthetic_job.py",
         "python/requirements-dataset-linux-cp312.txt", "provenance/public-bootstrap.json"]
 
 
-def fidelity_gate():
-    report = d.read_json(d.REPO / "work/dataset/bootstrap/fidelity/report.json")
-    d.require(report["state"] == "passed" and report["controls"] >= 90
-              and report.get("calibration_controls") == 39 and report.get("rebuild_pages") == 3
-              and report.get("independent_identity_squares") == 2496,
+def safe_repo_path(value, message):
+    path = (d.REPO / value).resolve()
+    d.require(path.is_relative_to(d.REPO) and not path.is_symlink(), message)
+    return path
+
+
+def fidelity_gate(c):
+    report = d.read_json(safe_repo_path(c["fidelity_report"], "unsafe fidelity report"))
+    sets = c["sets"]
+    d.require(report["state"] == "passed" and report["controls"] >= 55 + 17 * len(sets)
+              and report.get("sets") == sets
+              and report.get("calibration_controls") == 13 * len(sets) and report.get("rebuild_pages") == 3
+              and report.get("independent_identity_squares") == 64 * 13 * len(sets),
               "complete independent renderer fidelity required")
     audit=report.get("effect_audit",{})
-    d.require(audit.get("state")=="passed" and audit.get("controls")==12 and audit.get("squares")==768 and audit.get("minimum_class_margin",0)>0,"effect label preservation required")
+    d.require(audit.get("state")=="passed" and audit.get("controls")==4 * len(sets)
+              and audit.get("squares")==256 * len(sets) and audit.get("minimum_class_margin",0)>0,
+              "effect label preservation required")
     for key, path in [("renderer_sha256", "scripts/synthetic-render.mjs"),
                       ("control_sha256", "scripts/synthetic-fidelity.mjs"),
                       ("effects_sha256", "scripts/synthetic-degradation.mjs"),
@@ -73,7 +83,17 @@ def configuration(path=CONFIG):
     d.require(type(c.get("seed")) is int and 0 <= c["seed"] < 2**32, "seed bound")
     d.require(c.get("split") == "train" and c.get("label_order") == d.LABELS,
               "training-only image-relative schema required")
-    d.require(c.get("sets") == ["chessnut", "fantasy", "rhosgfx"], "asset allowlist")
+    sets = c.get("sets")
+    d.require(isinstance(sets, list) and 3 <= len(sets) <= 16
+              and len(set(sets)) == len(sets)
+              and all(isinstance(s, str) and len(s) <= 40 and s.replace("-", "").isalnum() for s in sets),
+              "asset allowlist")
+    minimum_sets = c.get("minimum_training_sets", len(sets))
+    d.require(type(minimum_sets) is int and 3 <= minimum_sets <= len(sets), "minimum piece-family count")
+    report = c.get("fidelity_report", "work/dataset/bootstrap/fidelity/report.json")
+    d.require(isinstance(report, str) and report.endswith("/report.json"), "fidelity report path")
+    c["minimum_training_sets"] = minimum_sets
+    c["fidelity_report"] = report
     return c
 
 
@@ -137,16 +157,17 @@ def initialize():
     with lock(), d.writer(), d.connect() as db:
         d.require(not (ROOT / "frozen.json").exists(), "already initialized; resume existing job")
         c = configuration()
-        gate = fidelity_gate()
+        gate = fidelity_gate(c)
         frozen = frozen_identity(c)
         recipes = []
         for start in range(0, c["pages"], 64):
-            recipes.extend(node("recipes", c["seed"], start, min(64, c["pages"]-start)))
+            recipes.extend(node("recipes", c["seed"], start, min(64, c["pages"]-start),
+                                json.dumps(c["sets"], separators=(",", ":"))))
         boards = sum(len(r["boards"]) for r in recipes)
         equivalents = boards + sum(len(r.get("unsupported_boards", [])) for r in recipes)
         d.require(0 < equivalents <= c["max_boards"], "board-equivalent ceiling")
-        cov=coverage(recipes)
-        validate_coverage(cov)
+        cov=coverage(recipes, c["sets"])
+        validate_coverage(cov, c["minimum_training_sets"])
         budget, used = d.meta(db, "budget"), d.cumulative_accounting(db)
         d.require(used["reserved_compute_seconds"] + c["compute_seconds"] <= budget["cpu_seconds"], "global compute ceiling")
         d.require(d.size_on_disk() + c["storage_bytes"] <= budget["storage_bytes"], "global storage ceiling")
@@ -169,7 +190,7 @@ def initialize():
                 "identity": d.identity(frozen)}
 
 
-def coverage(recipes):
+def coverage(recipes, expected_sets):
     counts = {name: Counter() for name in ("page_kinds", "sets", "position_kinds", "classes", "class_background", "set_class_background", "set_effect_class_background", "effects", "perspective", "joint_conditions", "position_repetition")}
     for r in recipes:
         counts["page_kinds"][r["kind"]] += 1
@@ -189,11 +210,16 @@ def coverage(recipes):
                 counts["class_background"][f"{label}:{parity}"] += 1
                 counts["set_class_background"][f"{b['set']}:{label}:{parity}"] += 1
                 counts["set_effect_class_background"][f"{b['set']}:{effect}:{label}:{parity}"] += 1
-    missing=[f"{s}:{p}:{bg}" for s in ("chessnut","fantasy","rhosgfx") for p in d.LABELS for bg in (0,1) if not counts["set_class_background"][f"{s}:{p}:{bg}"]]
-    missing_effects=[f"{s}:{e}:{p}:{bg}" for s in ("chessnut","fantasy","rhosgfx") for e in ("blank","paper","faded","soft") for p in d.LABELS for bg in (0,1) if not counts["set_effect_class_background"][f"{s}:{e}:{p}:{bg}"]]
+    effects = ("blank", "paper", "faded", "soft")
+    missing=[f"{s}:{p}:{bg}" for s in expected_sets for p in d.LABELS for bg in (0,1) if not counts["set_class_background"][f"{s}:{p}:{bg}"]]
+    missing_effects=[f"{s}:{e}:{p}:{bg}" for s in expected_sets for e in effects for p in d.LABELS for bg in (0,1) if not counts["set_effect_class_background"][f"{s}:{e}:{p}:{bg}"]]
     repetitions=counts.pop("position_repetition")
+    set_counts = {s: counts["sets"].get(s, 0) for s in expected_sets}
+    smallest, largest = min(set_counts.values(), default=0), max(set_counts.values(), default=0)
     return {**{k:dict(v) for k,v in counts.items()},"missing_set_class_background":missing,
             "missing_set_effect_class_background":missing_effects,
+            "expected_sets": expected_sets, "set_balance": {"minimum": smallest, "maximum": largest,
+                                                               "ratio": None if not smallest else largest / smallest},
             "unique_image_relative_positions":len(repetitions),"max_position_repetition":max(repetitions.values(),default=0),
             "repeated_position_board_count":sum(n for n in repetitions.values() if n>1),
             "training_boards":sum(counts["sets"].values()),
@@ -201,9 +227,12 @@ def coverage(recipes):
             "qualification":False,"recognition_improvement":"unmeasured"}
 
 
-def validate_coverage(cov):
+def validate_coverage(cov, minimum_sets):
     d.require(not cov["missing_set_class_background"] and not cov["missing_set_effect_class_background"],"missing class/background/effect exposure")
     d.require(all(cov["perspective"].get(k,0)>0 for k in ("projective","affine-only")),"missing perspective exposure")
+    d.require(len(cov["expected_sets"]) >= minimum_sets and cov["set_balance"]["minimum"] > 0,
+              "insufficient represented piece families")
+    d.require(cov["set_balance"]["ratio"] <= 1.2, "piece-family exposure imbalance")
 
 
 def process_identity(pid):
@@ -264,7 +293,7 @@ def run():
             fcntl.flock(reset, fcntl.LOCK_SH | fcntl.LOCK_NB)
             frozen = d.read_json(ROOT / "frozen.json")
             c = frozen["configuration"]
-            d.require(frozen["fidelity_sha256"] == fidelity_gate(), "changed fidelity gate")
+            d.require(frozen["fidelity_sha256"] == fidelity_gate(c), "changed fidelity gate")
             expected = frozen_identity(c)
             d.require(all(frozen[k] == v for k, v in expected.items()), "changed code/config/runtime; frozen job rejected")
             recipes_path = ROOT / "recipes.json"
@@ -352,9 +381,17 @@ def start():
 
 
 def main():
+    global ROOT, CONFIG
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["init", "start", "run", "status", "stop"])
-    command = parser.parse_args().command
+    parser.add_argument("--recipe", default=str(CONFIG), help="repository-relative synthetic recipe")
+    parser.add_argument("--run-root", default=str(ROOT), help="repository-relative ignored job directory")
+    args = parser.parse_args()
+    CONFIG = safe_repo_path(args.recipe, "unsafe recipe path")
+    ROOT = safe_repo_path(args.run_root, "unsafe synthetic run root")
+    d.require(CONFIG.is_relative_to(d.REPO / "recipes") and CONFIG.suffix == ".json", "recipe must be under recipes")
+    d.require(ROOT.is_relative_to(d.REPO / "work/dataset"), "run root must be under ignored dataset storage")
+    command = args.command
     if command == "stop":
         safe_root().mkdir(parents=True, exist_ok=True)
         d.atomic(ROOT / "stop", b"stop\n")

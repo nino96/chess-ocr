@@ -42,6 +42,32 @@ a state snapshot cannot refund compute. Keep the database with the corpus.
 The generation job does not make rights decisions, download new sources, run
 training, or turn model proposals into human acceptance.
 
+### Versioned v2 preparation
+
+Seed v1 remains immutable evidence. A future v2 is a separate ignored job root,
+not a supplement that silently changes v1. Its tracked recipe must name 8--12
+distinct, provenance-reviewed TRAIN piece families and set
+`minimum_training_sets` to at least 8. The first accepted v2 recipe is not in
+this checkout yet: it cannot be created until every named family has pinned
+original bytes, a complete twelve-piece rights record, and a reviewed visual
+lineage. Do not use placeholder set names as a recipe.
+
+After that review, create v2 fidelity evidence in a separate ignored directory,
+then initialize a separate corpus. The set list is an exact JSON array copied
+from the reviewed recipe:
+
+```sh
+node scripts/synthetic-fidelity.mjs --sets 'REVIEWED_SET_IDS_JSON' --output work/dataset/bootstrap/fidelity-v2
+SYNTHETIC_FIDELITY_ROOT=work/dataset/bootstrap/fidelity-v2 work/dataset-venv/bin/python python/synthetic_fidelity.py
+pnpm run synthetic -- init --recipe recipes/synthetic-seed-v2.json --run-root work/dataset/synthetic-v2
+```
+
+The job checks the fidelity report's exact ordered set allowlist, all
+piece/background/effect combinations, and per-family exposure balance before
+reserving output. The renderer accepts only SVGs whose bytes and safety checks
+match tracked public provenance. A failed fidelity report blocks v2; it is never
+repaired by lowering thresholds or replacing an asset silently.
+
 ## Scope and fidelity
 
 [Seed v1 recipe](../recipes/synthetic-seed-v1.json) requests 12,000 pages, bounded
@@ -60,6 +86,11 @@ These procedural effects are not empirically calibrated scans. It does not yet
 cover severe rotation, ink dropout/bleed-through/JPEG, arrows, borderless grids,
 or broad legal PGN diversity.
 These remain coverage gaps; this seed is not described as “all kinds of boards.”
+V2 must be selected from measured real-page gaps rather than merely adding
+piece-set count: page layouts, native sizes, border treatments, captions,
+coordinates, negatives, partial boards, and degradations remain separately
+reported axes. Held-out synthetic designs are stress evidence only and never
+replace real source-held-out development or qualification.
 
 Synthetic labels use image-relative row-major `.PNBRQKpnbrqk`, never an upstream
 class order or inferred side-to-move. Negative and partial records have no usable

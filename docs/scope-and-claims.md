@@ -34,8 +34,11 @@ warnings and abstention, model and preprocessing identity, and timings.
   inferred. They are unobservable in a printed diagram, so they are absent.
 - No visible piece is altered to satisfy chess legality, and no printed diagram
   is "corrected".
-- Orientation may remain unknown until the user selects it. It stays unknown
-  unless a later orientation model is independently validated.
+- Orientation may remain unknown in recognition output, proposals, and saved
+  drafts until the user selects it. An accepted board requires an explicit
+  `white-bottom` or `black-bottom`; negative, partial, and unsupported pages have
+  no board orientation to declare. It stays unknown in model evidence unless a
+  later orientation model is independently validated.
 - User edits survive late or out-of-order results, retries and backend switches.
   A changed grid cannot silently relocate corrections, and the model's original
   probability evidence remains alongside explicit user corrections.
@@ -62,11 +65,11 @@ is never oversampled to manufacture that ratio.
 These three words are not interchangeable, and mixing them is the fastest way to
 produce a false claim.
 
-| Term | What it is | What it may decide |
-|---|---|---|
-| **Diagnostic** | Tooling and evidence used to understand behavior: paired browser comparisons, proposal generation, synthetic calibration, audits | Nothing about quality. It reports, it does not qualify |
-| **Development** | Real, source- and artwork-held-out data used to judge whether a candidate is promising | Whether to continue, refine, or abandon a candidate |
-| **Qualification** | A later, untouched, human-checked evaluation set | Whether a candidate is good enough — and only after development decisions and the candidate are frozen |
+| Term              | What it is                                                                                                                       | What it may decide                                                                                     |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| **Diagnostic**    | Tooling and evidence used to understand behavior: paired browser comparisons, proposal generation, synthetic calibration, audits | Nothing about quality. It reports, it does not qualify                                                 |
+| **Development**   | Real, source- and artwork-held-out data used to judge whether a candidate is promising                                           | Whether to continue, refine, or abandon a candidate                                                    |
+| **Qualification** | A later, untouched, human-checked evaluation set                                                                                 | Whether a candidate is good enough — and only after development decisions and the candidate are frozen |
 
 Qualification must not influence development decisions, is never a proposal
 scope, and is never enumerated by any automated job. All synthetic pages retain
@@ -106,9 +109,12 @@ development comparison. They never:
 - infer orientation, legalize a position, or invent FEN fields;
 - satisfy the human or complete-page declarations.
 
-A valid proposal may prefill only a new, untouched draft. Replacing an edited
-board is an explicit, confirmed, undoable action that clears the declarations and
-accumulated review time, because the changed proposal needs a fresh inspection.
+A new review begins only after the reviewer explicitly chooses **Start empty** or
+**Apply proposal**; scratch entry is the default and no proposal is copied into a
+draft automatically. Applying or replacing a proposal is explicit, confirmed
+when it would overwrite edits, and undoable. It clears the human declarations and
+the current post-proposal verification pass while preserving total end-to-end
+active time.
 
 The proposal-provider contract is in [assisted dataset review](assisted-review.md).
 
@@ -133,7 +139,10 @@ FENShot is claimed.
 
 ## Local evaluation only
 
-Evaluation is local. **No model release or publication is approved.**
+Evaluation is local. **No model release or publication is approved.** The
+ChessQ candidate path is noncommercial-only: a commercial product, service or
+distribution using its artifacts needs a separate rights decision and any required
+permission from its publisher.
 
 - Checkpoints, ONNX files, generated manifests and raw run evidence stay in
   ignored storage and are never committed.
@@ -150,12 +159,12 @@ Evaluation is local. **No model release or publication is approved.**
 
 ## Where the boundaries are enforced
 
-| Concern | Document |
-|---|---|
-| Agent and contributor rules | [../AGENTS.md](../AGENTS.md) |
-| Current forward plan | [../PLAN.md](../PLAN.md) |
-| Resource ceilings and charges | [budget.md](budget.md) |
-| Pipeline shape and vocabulary | [architecture.md](architecture.md) |
+| Concern                            | Document                                   |
+| ---------------------------------- | ------------------------------------------ |
+| Agent and contributor rules        | [../AGENTS.md](../AGENTS.md)               |
+| Current forward plan               | [../PLAN.md](../PLAN.md)                   |
+| Resource ceilings and charges      | [budget.md](budget.md)                     |
+| Pipeline shape and vocabulary      | [architecture.md](architecture.md)         |
 | GPU controller procedure and gates | [training-runbook.md](training-runbook.md) |
-| Proposal-provider contract | [assisted-review.md](assisted-review.md) |
-| What a fresh clone can rebuild | [reproducibility.md](reproducibility.md) |
+| Proposal-provider contract         | [assisted-review.md](assisted-review.md)   |
+| What a fresh clone can rebuild     | [reproducibility.md](reproducibility.md)   |
